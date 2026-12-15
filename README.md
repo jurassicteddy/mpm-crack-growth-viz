@@ -39,13 +39,39 @@ folder `/ (root)`. The site address opens `index.html`, which forwards to `mpm_B
 
 ## What you can change
 
-Notch layout (edge, central, two offset), notch length and angle, material properties,
+Notch layout (edge, central, two offset), notch length and crack angle, material properties,
 boundary conditions, loading speed, grid resolution and the magnification of the deformation.
 The plate can be colored by vertical, horizontal or shear strain (in %, with an adjustable ±
 range) or by vertical stress. The load curve can be saved as CSV and the plate as PNG.
 
 The load–displacement curve sits under the plate, with a dot at its leading end, so both can be
 watched together. On wide screens they stay in view while you scroll the settings.
+
+## Crack angle and anisotropy
+
+The **Crack angle** slider turns the crack from 0° to 90°, measured from the vertical loading
+axis: 0° is a crack along the load, 90° is a crack across it (the default). Edge notches are
+limited to 30°–90°, since a notch cannot run along the edge it starts from. Negative angles are
+not needed: a mirrored crack gives the same result under this symmetric loading.
+
+**Sweep crack angle** runs the current set-up at 0°, 15° … 90° (30°, 45° … for edge notches) and
+an intact plate, one after the other. It plots the peak edge stress against angle with the intact
+strength as a dashed line, and shows the final crack for each angle. The sweep uses at most 50
+grid cells and can be cancelled; it takes roughly 75 s for tension on a laptop (measured in
+headless Firefox on macOS) and much longer in compression.
+
+![Crack angle sweep for a central crack in tension](docs/sweep.png)
+
+Central crack, 30 % of the width, tension, 50 cells (peak edge stress, MPa; intact plate 4.97):
+
+| Angle from vertical | 0° | 15° | 30° | 45° | 60° | 75° | 90° |
+|---|---|---|---|---|---|---|---|
+| Peak | 4.71 | 4.20 | 3.63 | 3.18 | 2.86 | 2.74 | 3.01 |
+
+A crack across the load weakens the plate most, to about 55–60 % of the intact strength. A crack
+along the load barely does: the plate then fails near the loaded edges instead, so the 0° peak is
+close to intact. This is an effect of crack orientation in a uniform material, not of a material
+with built-in directional properties.
 
 ## Watching the material points
 
@@ -163,6 +189,9 @@ Where edges with different conditions meet, a moving edge takes precedence at th
 | Intact plate in compression, 50 and 100 MPa | peak within 3 % of the compressive strength |
 | Compression with side rollers | shear failure starts within 3 % of the Mohr–Coulomb stress |
 | Notched plate in compression | weaker than intact, and weaker with lower K_IIc |
+| Crack angle from the vertical | 0° vertical, 90° horizontal, 45° at 45°; length and centre kept |
+| Crack across the load against along it | across below 80 % of intact; along above 85 %, and 1.3 times the across peak |
+| Sweep | gives the same peaks as single runs, in small time slices, and records each final crack |
 | Default tension with and without compressive strength | same peak |
 | Saved history | keeps start and end, stays within its frame limit |
 
@@ -196,6 +225,10 @@ peak of 2.80 MPa at 70 cells.)
 - With ductile settings (high K_IIc) the compressive peak can exceed the compressive strength,
   by up to 16 % in one case tried (30 MPa), because the protected end strips restrain the plate.
 - Compression runs take much longer than tension runs, about a minute or more.
+- In the angle sweep, neighbouring angles can differ by about 6 % through small asymmetries, so
+  the curve is not smooth; the sweep is one run per angle. Slanted cracks are stair-stepped by
+  the grid, and a sweep at 50 cells can differ from a run at 70 cells (4.71 against 4.82 MPa at 0°).
+  The angle trend was checked for a central crack in tension only.
 - The peak is less certain than the grid table suggests. Driving one edge instead of both gave
   2.64 MPa against 2.81 MPa (roller bottom, 50 cells), because small asymmetries change how the
   crack runs. At 0.02 m/s the default peak was 2.60 MPa against 2.81 MPa at 0.06 m/s.

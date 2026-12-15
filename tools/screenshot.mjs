@@ -45,19 +45,32 @@ async function capture(name, width, height, layout, options = {}) {
     await evaluate(`{ const e = document.getElementById('layout'); e.value = '${layout}'; e.dispatchEvent(new Event('input')); }`);
     if (options.preset) await evaluate(`{ document.querySelector('input[name="preset"][value="${options.preset}"]').click(); }`);
     for (const [name, value] of options.buttons || []) await evaluate(`{ document.querySelector('input[name="${name}"][value="${value}"]').click(); }`);
-    await evaluate(`{ document.getElementById('run').click(); }`);
+    if (options.angle !== undefined) await evaluate(`{ const e = document.getElementById('angle'); e.value = '${options.angle}'; e.dispatchEvent(new Event('input')); }`);
+    console.log('  ' + await evaluate(`'angle slider ' + document.getElementById('angle').min + '-' + document.getElementById('angle').max + ', value ' + document.getElementById('angle').value`));
     const start = Date.now();
     let status = '';
-    while (status !== 'Finished.' && Date.now() - start < 400000) {
-      await sleep(1000);
-      status = await evaluate(`document.getElementById('status').textContent`);
+    if (options.sweep) {
+      await evaluate(`{ document.getElementById('sweep').click(); }`);
+      while (!status.startsWith('Done') && Date.now() - start < 400000) {
+        await sleep(1000);
+        status = await evaluate(`document.getElementById('sweepNote').textContent`);
+      }
+      console.log('  ' + status, '|', await evaluate(`[...document.querySelectorAll('#thumbs figcaption')].map(f => f.textContent).join('; ')`));
+      await evaluate(`document.getElementById('sweepCard').scrollIntoView()`);
+      await sleep(300);
+    } else {
+      await evaluate(`{ document.getElementById('run').click(); }`);
+      while (status !== 'Finished.' && Date.now() - start < 400000) {
+        await sleep(1000);
+        status = await evaluate(`document.getElementById('status').textContent`);
+      }
     }
     // Track the point nearest to a given fraction of the plate.
     if (options.track) await evaluate(`{ const c = document.getElementById('plate'), r = c.getBoundingClientRect();
       c.dispatchEvent(new MouseEvent('click', { clientX: r.left + ${options.track[0]} * r.width, clientY: r.top + ${options.track[1]} * r.height })); }`);
     if (options.viewportOnly) console.log('  ' + await evaluate(
       `'viewport height ' + innerHeight + ', plate top ' + Math.round(document.getElementById('plate').getBoundingClientRect().top) + ', chart bottom ' + Math.round(document.getElementById('chart').getBoundingClientRect().bottom)`));
-    const { data } = await send('browsingContext.captureScreenshot', { context, origin: options.viewportOnly ? 'viewport' : 'document' });
+    const { data } = await send('browsingContext.captureScreenshot', { context, origin: options.viewportOnly || options.sweep ? 'viewport' : 'document' });
     writeFileSync(join(out, name), Buffer.from(data, 'base64'));
     console.log(name, status, `${(Date.now() - start) / 1000} s`, await evaluate(
       `'width ' + innerWidth + ' px, horizontal overflow ' + (document.documentElement.scrollWidth - innerWidth) + ' px, peak ' + document.getElementById('sPeak').textContent`));
@@ -69,11 +82,20 @@ async function capture(name, width, height, layout, options = {}) {
   }
 }
 
-await capture('desktop.png', 1100, 960, 'edge');
-await capture('shear.png', 1100, 960, 'center', { preset: 'shear' });
-await capture('fixed.png', 1100, 960, 'edge', { preset: 'fixedEnd' });
-await capture('compression.png', 1100, 960, 'center', { preset: 'compression' });
-await capture('points.png', 1100, 960, 'double', { buttons: [['view', 'points'], ['trails', 'on']], track: [0.62, 0.3] });
-await capture('laptop.png', 1280, 800, 'edge', { viewportOnly: true });
-await capture('phone.png', 390, 800, 'double');
+const only = process.argv[3];
+const cases = {
+  desktop: () => capture('desktop.png', 1100, 960, 'edge'),
+  shear: () => capture('shear.png', 1100, 960, 'center', { preset: 'shear' }),
+  fixed: () => capture('fixed.png', 1100, 960, 'edge', { preset: 'fixedEnd' }),
+  compression: () => capture('compression.png', 1100, 960, 'center', { preset: 'compression' }),
+  points: () => capture('points.png', 1100, 960, 'double', { buttons: [['view', 'points'], ['trails', 'on']], track: [0.62, 0.3] }),
+  laptop: () => capture('laptop.png', 1280, 800, 'edge', { viewportOnly: true }),
+  phone: () => capture('phone.png', 390, 800, 'double'),
+  angle45: () => capture('angle45.png', 1100, 960, 'center', { angle: 45 }),
+  angle0: () => capture('angle0.png', 1100, 960, 'center', { angle: 0 }),
+  edgeLimits: () => capture('edge_limits.png', 1100, 960, 'edge', { angle: 10, sweep: true }),
+  sweep: () => capture('sweep.png', 1100, 960, 'center', { sweep: true }),
+  sweepPhone: () => capture('sweep_phone.png', 390, 800, 'center', { sweep: true }),
+};
+for (const name of only ? only.split(',') : ['desktop', 'shear', 'fixed', 'compression', 'points', 'laptop', 'phone']) await cases[name]();
 console.log('console errors:', errors.length ? errors : 'none');

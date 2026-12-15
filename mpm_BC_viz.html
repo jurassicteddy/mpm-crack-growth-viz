@@ -179,7 +179,7 @@ a { color: var(--accent); }
         </div>
         <progress id="sweepBar" max="1" value="0"></progress>
         <p class="hint" id="sweepNote" role="status"></p>
-        <canvas id="sweepChart" aria-label="Peak edge stress against crack angle"></canvas>
+        <canvas id="sweepChart" aria-label="Peak edge stress against crack angle" hidden></canvas>
         <div class="thumbs" id="thumbs"></div>
       </div>
     </section>
@@ -189,7 +189,7 @@ a { color: var(--accent); }
     Method: Sulsky et al. (1994) <a href="https://doi.org/10.1016/0045-7825(94)90112-0">doi:10.1016/0045-7825(94)90112-0</a>;
     Hu et al. (2018) <a href="https://doi.org/10.1145/3197517.3201293">doi:10.1145/3197517.3201293</a>;
     Bažant &amp; Oh (1983) <a href="https://doi.org/10.1007/BF02486267">doi:10.1007/BF02486267</a>;
-    Irwin (1957) <a href="https://doi.org/10.1115/1.4011547">doi:10.1115/1.4011547</a>. MIT licence. Version 2.0.0-dev.
+    Irwin (1957) <a href="https://doi.org/10.1115/1.4011547">doi:10.1115/1.4011547</a>. MIT licence. Version 2.0.0.
   </footer>
 </main>
 
@@ -1100,14 +1100,15 @@ const MPM = (() => {
   function drawSweep(rebuild) {
     const results = sweepState ? sweepState.results : [];
     const chartCanvas = $('sweepChart');
+    chartCanvas.hidden = !sweepState;
     const [g, w, ht] = fit(chartCanvas);
     g.clearRect(0, 0, w, ht);
     const points = results.filter(r => r.angle !== null), intact = results.find(r => r.angle === null);
     if (sweepState && sweepState.angles.length) {
-      const L = 34, R = 8, T = 14, B = 22;
+      const L = 34, R = 16, T = 14, B = 22;
       const a0 = sweepState.angles[0], a1 = sweepState.angles[sweepState.angles.length - 1];
       const peaks = results.map(r => r.peak / 1e6);
-      const ymax = niceMax(Math.max(1, ...peaks) * 1.05);
+      const ymax = Math.ceil(Math.max(1, ...peaks) * 1.1 / 2) * 2;
       const X = a => L + (a - a0) / (a1 - a0) * (w - L - R), Y = v => ht - B - v / ymax * (ht - T - B);
       g.font = '11px system-ui, sans-serif'; g.lineWidth = 1;
       for (let i = 0; i <= 4; i++) {
