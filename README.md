@@ -4,9 +4,8 @@ A single HTML file that simulates a notched plate being loaded at its edges, usi
 point method (MPM). The crack path is not prescribed: it follows from the stress field.
 No install, no server, no build step, no third-party libraries.
 
-> ## ▶ [**Run the simulation: `mpm_BC_viz.html`**](mpm_BC_viz.html)
-> Download or clone this repository, open that file in a web browser and press **Run**.
-> (GitHub's file view shows the source; the page runs from your disk or from GitHub Pages.)
+> ## ▶ [**Run the app in your browser**](https://jurassicteddy.github.io/mpm-crack-growth-viz/mpm_BC_viz.html)
+> Nothing to install or download. Press **Run** to start loading.
 
 ![Fully cracked plate with its load curve](docs/desktop.png)
 
@@ -30,11 +29,13 @@ deformation is not on show here.
 
 ## Run it
 
-Open [**`mpm_BC_viz.html`**](mpm_BC_viz.html) in a current web browser and press **Run**.
+- **Online:** open **https://jurassicteddy.github.io/mpm-crack-growth-viz/mpm_BC_viz.html**. It is served by GitHub Pages from the `main` branch, so it follows
+  each push after a minute or so.
+- **Offline:** download or clone this repository and open [`mpm_BC_viz.html`](mpm_BC_viz.html)
+  in a web browser. GitHub's own file view shows the source and does not run it.
 
-To host it with GitHub Pages: push this repository, then in *Settings → Pages* choose
-*Deploy from a branch*, branch `main`, folder `/ (root)`. The site address opens `index.html`,
-which forwards to `mpm_BC_viz.html`.
+To host a copy from a fork: in *Settings → Pages* choose *Deploy from a branch*, branch `main`,
+folder `/ (root)`. The site address opens `index.html`, which forwards to `mpm_BC_viz.html`.
 
 ## What you can change
 
