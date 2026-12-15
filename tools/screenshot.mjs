@@ -42,11 +42,8 @@ async function capture(name, width, height, layout, options = {}) {
     const evaluate = async expression =>
       (await send('script.evaluate', { expression, target: { context }, awaitPromise: true })).result.value;
     await send('browsingContext.navigate', { context, url: page, wait: 'complete' });
-    const choose = (id, value) => evaluate(
-      `{ const e = document.getElementById('${id}'); e.value = '${value}'; e.dispatchEvent(new Event('input')); }`);
-    await choose('layout', layout);
-    if (options.preset) await choose('preset', options.preset);
-    if (options.open) await evaluate(`{ document.getElementById('edgePanel').open = true; }`);
+    await evaluate(`{ const e = document.getElementById('layout'); e.value = '${layout}'; e.dispatchEvent(new Event('input')); }`);
+    if (options.preset) await evaluate(`{ document.querySelector('input[name="preset"][value="${options.preset}"]').click(); }`);
     await evaluate(`{ document.getElementById('run').click(); }`);
     const start = Date.now();
     let status = '';
@@ -68,6 +65,6 @@ async function capture(name, width, height, layout, options = {}) {
 
 await capture('desktop.png', 1100, 960, 'edge');
 await capture('shear.png', 1100, 960, 'center', { preset: 'shear' });
-await capture('fixed.png', 1100, 960, 'edge', { preset: 'fixedEnd', open: true });
+await capture('fixed.png', 1100, 960, 'edge', { preset: 'fixedEnd' });
 await capture('phone.png', 390, 800, 'double');
 console.log('console errors:', errors.length ? errors : 'none');

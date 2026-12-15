@@ -24,7 +24,7 @@ plate as PNG.
 
 ## Boundary conditions
 
-Pick a preset, or open **Edit each edge** and set the top, bottom, left and right edges yourself.
+Pick a preset, or set the top, bottom, left and right edges yourself. All choices are shown as buttons.
 Conditions apply to a whole edge.
 
 | Type | Meaning |
