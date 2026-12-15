@@ -28,7 +28,7 @@ p.sub { margin: 0 0 14px; color: var(--ink2); }
 .card + .card { margin-top: 16px; }
 canvas { display: block; width: 100%; }
 #plate { aspect-ratio: 1 / 1; touch-action: manipulation; }
-#chart { height: 220px; touch-action: none; }
+#chart { height: clamp(130px, 18vh, 220px); touch-action: none; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 button { font: inherit; padding: 8px 14px; min-height: 40px; border-radius: 6px; cursor: pointer;
   border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
@@ -42,7 +42,7 @@ select { background: var(--surface); color: var(--ink); border: 1px solid var(--
 .legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.82rem; color: var(--ink2); }
 .legend i { flex: 1; height: 10px; border-radius: 4px; }
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 8px; }
-.stats div { font-size: 0.78rem; color: var(--ink2); }
+.stats div { font-size: 0.78rem; color: var(--ink2); line-height: 1.25; }
 .stats b { display: block; font-size: 1.15rem; color: var(--ink); font-weight: 600; }
 h2 { font-size: 0.95rem; margin: 0 0 8px; }
 .choices { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border: 0; margin: 6px 0; padding: 0; min-width: 0; }
@@ -64,7 +64,21 @@ h3 { font-size: 0.95rem; margin: 14px 0 6px; padding-top: 10px; border-top: 1px 
 .player button { flex: 0 0 auto; min-width: 8.5rem; }
 .player output { flex: 0 0 auto; min-width: 4.5rem; text-align: right; font-size: 0.85rem; color: var(--ink2); font-variant-numeric: tabular-nums; }
 #readout { font-size: 0.85rem; margin: 6px 0 0; font-variant-numeric: tabular-nums; }
-#status { min-height: 1.45em; margin: 8px 0 0; font-size: 0.85rem; color: var(--ink2); }
+.stage .legend { margin-top: 4px; }
+.stage .row { margin: 6px 0; gap: 6px; }
+.stage button { min-height: 34px; padding: 5px 12px; }
+.stage .stats { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; }
+.stage .stats div { white-space: nowrap; }
+.stage .stats { border-top: 1px solid var(--line); padding-top: 4px; margin-bottom: 2px; }
+.stage .stats b { display: inline; margin-left: 6px; font-size: 1rem; }
+.stage h2 { margin-bottom: 2px; font-size: 0.85rem; }
+/* Wide screens: plate and curve stay in view together while the settings scroll. */
+@media (min-width: 801px) {
+  .watch { align-self: stretch; }
+  .stage { position: sticky; top: 8px; }
+  #plate { width: min(100%, max(280px, calc(100vh - 420px))); margin: 0 auto; }
+}
+.caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin-top: 2px; font-size: 0.82rem; color: var(--ink2); }
 footer { margin-top: 16px; font-size: 0.82rem; color: var(--ink2); }
 a { color: var(--accent); }
 </style>
@@ -74,19 +88,29 @@ a { color: var(--accent); }
   <h1>Crack growth with the material point method</h1>
   <p class="sub">A notched 100 mm square plate is loaded at its edges, which you can hold or move. The crack path is not prescribed: it follows from the stress field. Runs entirely in your browser.</p>
   <div class="layout">
-    <section>
-      <div class="card">
+    <section class="watch">
+      <div class="card stage">
         <canvas id="plate" aria-label="Deformed plate coloured by the selected field"></canvas>
         <div class="legend"><span id="lo"></span><i id="ramp"></i><span id="hi"></span></div>
-        <div class="legend" id="quantity"></div>
-        <p id="status" role="status"></p>
+        <div class="caption"><span id="quantity"></span><span id="status" role="status"></span></div>
         <div class="row">
           <button id="run" class="primary">Run</button>
           <button id="reset">Reset</button>
           <button id="png">Save image</button>
           <button id="csv">Save curve (CSV)</button>
         </div>
-        <h3>Material points</h3>
+        <div class="stats">
+          <div>Edge stress<b id="sStress">0.00 MPa</b></div>
+          <div>Peak<b id="sPeak">0.00 MPa</b></div>
+          <div>Displacement<b id="sDisp">0.0 µm</b></div>
+        </div>
+        <h2 id="chartTitle">Edge stress (MPa) against displacement (µm)</h2>
+        <canvas id="chart" aria-label="Load against opening curve"></canvas>
+      </div>
+    </section>
+    <section>
+      <div class="card">
+        <h2>Material points</h2>
         <fieldset class="choices" id="view"></fieldset>
         <fieldset class="choices" id="trails"></fieldset>
         <fieldset class="choices" id="grid"></fieldset>
@@ -100,8 +124,6 @@ a { color: var(--accent); }
         <div class="row"><button id="clear" hidden>Stop tracking point</button></div>
         <p class="hint" id="viewNote"></p>
       </div>
-    </section>
-    <section>
       <div class="card">
         <label>Notch layout <select id="layout">
           <option value="edge">Single edge notch</option>
@@ -141,15 +163,6 @@ a { color: var(--accent); }
         <h3>Load curve shows</h3>
         <fieldset class="choices" id="mEdge"></fieldset>
         <fieldset class="choices" id="mComp"></fieldset>
-      </div>
-      <div class="card">
-        <div class="stats">
-          <div>Edge stress<b id="sStress">0.00 MPa</b></div>
-          <div>Peak<b id="sPeak">0.00 MPa</b></div>
-          <div>Displacement<b id="sDisp">0.0 µm</b></div>
-        </div>
-        <h2 id="chartTitle">Edge stress (MPa) against displacement (µm)</h2>
-        <canvas id="chart" aria-label="Load against opening curve"></canvas>
       </div>
     </section>
   </div>
@@ -745,7 +758,14 @@ const MPM = (() => {
     g.lineWidth = 2; g.lineJoin = 'round';
     g.beginPath();
     curve.forEach((c, i) => i ? g.lineTo(X(c[0]), Y(c[1])) : g.moveTo(X(c[0]), Y(c[1])));
+    const now = [sim.state.opening * 1e6, sim.state.stress / 1e6];
+    g.lineTo(X(now[0]), Y(now[1]));
     g.stroke();
+    // During playback the dot marks the moment shown; otherwise the current state.
+    if (viewing === null && sim.state.steps) {
+      g.fillStyle = css('--ink');
+      g.beginPath(); g.arc(X(now[0]), Y(now[1]), 4, 0, 7); g.fill();
+    }
 
     if (viewing !== null) {
       const f = history.frames[viewing];

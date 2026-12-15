@@ -44,6 +44,9 @@ boundary conditions, loading speed, grid resolution and the magnification of the
 The plate can be colored by vertical, horizontal or shear strain (in %, with an adjustable ±
 range) or by vertical stress. The load curve can be saved as CSV and the plate as PNG.
 
+The load–displacement curve sits under the plate, with a dot at its leading end, so both can be
+watched together. On wide screens they stay in view while you scroll the settings.
+
 ## Watching the material points
 
 | Control | Effect |

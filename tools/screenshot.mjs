@@ -55,7 +55,9 @@ async function capture(name, width, height, layout, options = {}) {
     // Track the point nearest to a given fraction of the plate.
     if (options.track) await evaluate(`{ const c = document.getElementById('plate'), r = c.getBoundingClientRect();
       c.dispatchEvent(new MouseEvent('click', { clientX: r.left + ${options.track[0]} * r.width, clientY: r.top + ${options.track[1]} * r.height })); }`);
-    const { data } = await send('browsingContext.captureScreenshot', { context, origin: 'document' });
+    if (options.viewportOnly) console.log('  ' + await evaluate(
+      `'viewport height ' + innerHeight + ', plate top ' + Math.round(document.getElementById('plate').getBoundingClientRect().top) + ', chart bottom ' + Math.round(document.getElementById('chart').getBoundingClientRect().bottom)`));
+    const { data } = await send('browsingContext.captureScreenshot', { context, origin: options.viewportOnly ? 'viewport' : 'document' });
     writeFileSync(join(out, name), Buffer.from(data, 'base64'));
     console.log(name, status, `${(Date.now() - start) / 1000} s`, await evaluate(
       `'width ' + innerWidth + ' px, horizontal overflow ' + (document.documentElement.scrollWidth - innerWidth) + ' px, peak ' + document.getElementById('sPeak').textContent`));
@@ -72,5 +74,6 @@ await capture('shear.png', 1100, 960, 'center', { preset: 'shear' });
 await capture('fixed.png', 1100, 960, 'edge', { preset: 'fixedEnd' });
 await capture('compression.png', 1100, 960, 'center', { preset: 'compression' });
 await capture('points.png', 1100, 960, 'double', { buttons: [['view', 'points'], ['trails', 'on']], track: [0.62, 0.3] });
+await capture('laptop.png', 1280, 800, 'edge', { viewportOnly: true });
 await capture('phone.png', 390, 800, 'double');
 console.log('console errors:', errors.length ? errors : 'none');
