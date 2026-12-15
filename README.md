@@ -73,6 +73,47 @@ along the load barely does: the plate then fails near the loaded edges instead, 
 close to intact. This is an effect of crack orientation in a uniform material, not of a material
 with built-in directional properties.
 
+## Crack-tip data
+
+The **Load curve shows** block, under the boundary conditions, has a **Curve** row that chooses what
+the curve under the plate plots against displacement, and a **Tip** row (Both, Tip 1, Tip 2) that
+appears when the layout has two tips. Each tip is ringed on the plate in the colour of its curve
+(blue for tip 1, orange for tip 2), and a readout under the curve lists every quantity for the
+moment on screen, including saved moments during playback.
+
+| Curve | What it is |
+|---|---|
+| Edge load | the load on the chosen edge, as before (the Edge and Force rows apply to this one only) |
+| Tip stress | stress normal to the crack direction, averaged ahead of the tip (shear stress τ is in the readout) |
+| Crack growth | distance the crack has grown beyond the notch, along the damaged path |
+| Crack opening | relative displacement of the two crack faces near the notch mouth, across the original notch line |
+| Tip strain | strain normal to the crack direction, averaged ahead of the tip |
+| Estimated K | K<sub>I</sub> from the stress ahead of the tip, K = σ<sub>n</sub>√(2πr), with the input K<sub>Ic</sub> as a dashed line (K<sub>II</sub> is in the readout) |
+
+How a tip is found: it is the far end of the damaged material that starts at the notch mouth,
+followed particle by particle (damage above 0.5). The local crack direction comes from the last four
+particles of that path. Stress, strain and K are averaged over undamaged material 4 to 14 particle
+spacings ahead of the tip and within 1.5 spacings of its line. They are blank once there is no
+such material, for example after the crack has reached the plate edge. The crack opening is the
+mean displacement difference between particles on the two sides within 2.5 spacings of the mouth.
+**Save curve (CSV)** writes these quantities for every tip after the first two columns.
+
+![Estimated K at both tips of a central crack](docs/tips.png)
+
+**How good is the estimated K?** Compared with textbook solutions for a plate in tension
+(Tada, Paris and Irwin, *The Stress Analysis of Cracks Handbook*, 3rd ed., ASME Press, 2000,
+ISBN 978-0-7918-0153-4), taken in the elastic stage at 1,200 steps with the default 30 % notch:
+
+| Case | 50 cells | 70 cells |
+|---|---|---|
+| Central crack, estimated ÷ textbook K<sub>I</sub> | 1.01 | 0.81 |
+| Single edge notch, estimated ÷ textbook K<sub>I</sub> | 0.47 | 0.37 |
+
+The estimate scales with the load, and for a crack at 45° it gives K<sub>II</sub> ≈ K<sub>I</sub> as
+theory says. But the smeared crack and the smoothing of the grid lower the stress close to the tip,
+and the result depends on the sampling window and the grid. Treat it as a trend, not as a measurement
+of toughness, and compare tips and cases with each other rather than with the input K<sub>Ic</sub>.
+
 ## Watching the material points
 
 | Control | Effect |
@@ -192,6 +233,10 @@ Where edges with different conditions meet, a moving edge takes precedence at th
 | Crack angle from the vertical | 0° vertical, 90° horizontal, 45° at 45°; length and centre kept |
 | Crack across the load against along it | across below 80 % of intact; along above 85 %, and 1.3 times the across peak |
 | Sweep | gives the same peaks as single runs, in small time slices, and records each final crack |
+| Crack tips | start at the notch ends for every layout and angle; crack growth never decreases and is zero while elastic |
+| Estimated K | central crack within 0.8–1.25 of the textbook value; edge notch 0.3–0.7 (known low); K ∝ load; K<sub>II</sub> ≈ K<sub>I</sub> at 45° |
+| Crack opening | grows with load, and by more than ten times after cracking |
+| Saved history | keeps the tip data of every saved moment |
 | Default tension with and without compressive strength | same peak |
 | Saved history | keeps start and end, stays within its frame limit |
 
@@ -225,6 +270,11 @@ peak of 2.80 MPa at 70 cells.)
 - With ductile settings (high K_IIc) the compressive peak can exceed the compressive strength,
   by up to 16 % in one case tried (30 MPa), because the protected end strips restrain the plate.
 - Compression runs take much longer than tension runs, about a minute or more.
+- Tip stress, strain and K are averages over a window of a few particles, in a smeared crack on a grid.
+  They vary with grid size, and the estimated K was 0.4–0.5 of the textbook value for an edge notch.
+  Tip data are shown only as long as there is undamaged material ahead of the tip.
+- A tip is found from damage, so it can jump when two cracks join, and it is blank for a plate that
+  has fully parted. The two tips of a symmetric crack can differ because of small asymmetries.
 - In the angle sweep, neighbouring angles can differ by about 6 % through small asymmetries, so
   the curve is not smooth; the sweep is one run per angle. Slanted cracks are stair-stepped by
   the grid, and a sweep at 50 cells can differ from a run at 70 cells (4.71 against 4.82 MPa at 0°).

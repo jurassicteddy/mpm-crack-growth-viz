@@ -68,6 +68,11 @@ async function capture(name, width, height, layout, options = {}) {
     // Track the point nearest to a given fraction of the plate.
     if (options.track) await evaluate(`{ const c = document.getElementById('plate'), r = c.getBoundingClientRect();
       c.dispatchEvent(new MouseEvent('click', { clientX: r.left + ${options.track[0]} * r.width, clientY: r.top + ${options.track[1]} * r.height })); }`);
+    if (options.csv) {
+      const text = await evaluate(`new Promise(done => { URL.createObjectURL = b => { b.text().then(done); return 'blob:x'; }; document.getElementById('csv').click(); })`);
+      const lines = text.trim().split('\n');
+      console.log('  csv rows', lines.length - 1, 'columns', lines[0].split(',').length, '\n  ' + lines[0] + '\n  ' + lines[Math.floor(lines.length / 2)] + '\n  ' + lines[lines.length - 1]);
+    }
     if (options.viewportOnly) console.log('  ' + await evaluate(
       `'viewport height ' + innerHeight + ', plate top ' + Math.round(document.getElementById('plate').getBoundingClientRect().top) + ', chart bottom ' + Math.round(document.getElementById('chart').getBoundingClientRect().bottom)`));
     const { data } = await send('browsingContext.captureScreenshot', { context, origin: options.viewportOnly || options.sweep ? 'viewport' : 'document' });
@@ -96,6 +101,7 @@ const cases = {
   edgeLimits: () => capture('edge_limits.png', 1100, 960, 'edge', { angle: 10, sweep: true }),
   tipsK: () => capture('tips_k.png', 1100, 960, 'center', { buttons: [['mQuantity', 'K']] }),
   tipsGrowth: () => capture('tips_growth.png', 1100, 960, 'double', { buttons: [['mQuantity', 'growth']] }),
+  csv: () => capture('csv.png', 1100, 960, 'center', { csv: true }),
   tipsOpening: () => capture('tips_opening.png', 1100, 960, 'edge', { buttons: [['mQuantity', 'opening']] }),
   sweep: () => capture('sweep.png', 1100, 960, 'center', { sweep: true }),
   sweepPhone: () => capture('sweep_phone.png', 390, 800, 'center', { sweep: true }),

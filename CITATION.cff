@@ -3,7 +3,7 @@ message: "If you use this software, please cite it as below."
 title: "Crack growth with the material point method"
 type: software
 license: MIT
-version: 2.0.0
+version: 2.1.0
 authors:
   - name: "jurassicteddy"
 references:
