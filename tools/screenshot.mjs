@@ -44,6 +44,7 @@ async function capture(name, width, height, layout, options = {}) {
     await send('browsingContext.navigate', { context, url: page, wait: 'complete' });
     await evaluate(`{ const e = document.getElementById('layout'); e.value = '${layout}'; e.dispatchEvent(new Event('input')); }`);
     if (options.preset) await evaluate(`{ document.querySelector('input[name="preset"][value="${options.preset}"]').click(); }`);
+    for (const [name, value] of options.buttons || []) await evaluate(`{ document.querySelector('input[name="${name}"][value="${value}"]').click(); }`);
     await evaluate(`{ document.getElementById('run').click(); }`);
     const start = Date.now();
     let status = '';
@@ -51,6 +52,9 @@ async function capture(name, width, height, layout, options = {}) {
       await sleep(1000);
       status = await evaluate(`document.getElementById('status').textContent`);
     }
+    // Track the point nearest to a given fraction of the plate.
+    if (options.track) await evaluate(`{ const c = document.getElementById('plate'), r = c.getBoundingClientRect();
+      c.dispatchEvent(new MouseEvent('click', { clientX: r.left + ${options.track[0]} * r.width, clientY: r.top + ${options.track[1]} * r.height })); }`);
     const { data } = await send('browsingContext.captureScreenshot', { context, origin: 'document' });
     writeFileSync(join(out, name), Buffer.from(data, 'base64'));
     console.log(name, status, `${(Date.now() - start) / 1000} s`, await evaluate(
@@ -67,5 +71,6 @@ await capture('desktop.png', 1100, 960, 'edge');
 await capture('shear.png', 1100, 960, 'center', { preset: 'shear' });
 await capture('fixed.png', 1100, 960, 'edge', { preset: 'fixedEnd' });
 await capture('compression.png', 1100, 960, 'center', { preset: 'compression' });
+await capture('points.png', 1100, 960, 'double', { buttons: [['view', 'points'], ['trails', 'on']], track: [0.62, 0.3] });
 await capture('phone.png', 390, 800, 'double');
 console.log('console errors:', errors.length ? errors : 'none');

@@ -216,3 +216,19 @@ test('compressive strength does not change the default tension result', () => {
   const [a, b] = [50e6, 0].map(fc => run({ cells: 50, fc }).sim.state.peak);
   close(a, b, 1e-9, 'peak');
 });
+
+test('the recorder keeps the start, the end and a bounded number of frames', () => {
+  const sim = MPM.create({ cells: 20 });
+  const history = MPM.recorder(sim, 1);          // tiny budget: the smallest frame limit
+  assert.equal(history.limit, 40);
+  for (let i = 0; i < 2000; i++) { sim.step(); history.afterStep(); }
+  history.capture();
+  const { frames } = history;
+  assert.ok(frames.length > 20 && frames.length <= 40, `${frames.length} frames`);
+  assert.equal(frames[0].steps, 0);
+  assert.ok(frames[0].uy.every(v => v === 0));
+  assert.ok(frames.every((f, i) => i === 0 || f.steps > frames[i - 1].steps), 'frames out of order');
+  const last = frames[frames.length - 1];
+  assert.equal(last.steps, sim.state.steps);
+  for (let k = 0; k < sim.n; k += 37) close(last.uy[k] || 1, (sim.y[k] - sim.Y0[k]) || 1, 1e-6, 'displacement');
+});

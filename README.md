@@ -10,6 +10,24 @@ No install, no server, no build step, no third-party libraries.
 
 ![Fully cracked plate with its load curve](docs/desktop.png)
 
+## What is the material point method?
+
+The material point method (MPM) represents a body by a set of **material points** that carry its
+mass, velocity, stress and damage, and moves them over a fixed **background grid** [1]. In every
+time step the points pass mass and momentum to the grid nodes, the equations of motion are solved
+on the grid, the result is passed back to move and update the points, and the grid is then reset.
+
+The main difference from mesh-based methods is where the material and its history live. In the
+finite element method (FEM) the mesh is attached to the material and deforms with it, so large
+deformation or fragmentation can badly distort the elements and force remeshing. In grid-based
+(Eulerian) finite difference or finite volume methods the mesh stays fixed and the material flows
+through it, so history variables must be advected and tend to smear. MPM combines the two: history
+travels with the points, while the undistorted grid does the solving. The price is extra cost per
+step and, for small deformations, usually lower accuracy than FEM.
+
+This demonstration uses small strains, so the points move very little and MPM's advantage at large
+deformation is not on show here.
+
 ## Run it
 
 Open [**`mpm_BC_viz.html`**](mpm_BC_viz.html) in a current web browser and press **Run**.
@@ -24,6 +42,23 @@ Notch layout (edge, central, two offset), notch length and angle, material prope
 boundary conditions, loading speed, grid resolution and the magnification of the deformation.
 The plate can be colored by vertical, horizontal or shear strain (in %, with an adjustable ±
 range) or by vertical stress. The load curve can be saved as CSV and the plate as PNG.
+
+## Watching the material points
+
+| Control | Effect |
+|---|---|
+| View | *Continuum* fills the plate; *Material points* draws one dot per point |
+| Trails | paths of a sample of points since the start |
+| Grid | the background grid, which does not move |
+| Speed | slow, normal or fast, for both a live run and playback |
+| Play history, time slider | replay or scrub through saved moments of the run |
+| Click or tap the plate | track one point: its path, x and y displacement and strain |
+
+![Material points with trails and one tracked point](docs/points.png)
+
+Displacements are magnified on screen (the *Deformation shown* slider), so a point that appears to
+cross a grid line may not really have done so. At most 150 moments are saved, fewer on fine grids;
+on long runs the gaps between them grow.
 
 ## Material
 
@@ -125,6 +160,7 @@ Where edges with different conditions meet, a moving edge takes precedence at th
 | Compression with side rollers | shear failure starts within 3 % of the Mohr–Coulomb stress |
 | Notched plate in compression | weaker than intact, and weaker with lower K_IIc |
 | Default tension with and without compressive strength | same peak |
+| Saved history | keeps start and end, stays within its frame limit |
 
 Measured for the default case:
 

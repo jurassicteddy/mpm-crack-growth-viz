@@ -59,6 +59,11 @@ h3 { font-size: 0.95rem; margin: 14px 0 6px; padding-top: 10px; border-top: 1px 
 .speeds input { flex: 1; min-width: 0; font: inherit; padding: 3px 6px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
 .speeds input:disabled { opacity: 0.45; }
 .hint { color: var(--ink2); font-size: 0.8rem; margin: 4px 0 0; }
+#timeline { width: 100%; }
+.player { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.player button { flex: 0 0 auto; min-width: 8.5rem; }
+.player output { flex: 0 0 auto; min-width: 4.5rem; text-align: right; font-size: 0.85rem; color: var(--ink2); font-variant-numeric: tabular-nums; }
+#readout { font-size: 0.85rem; margin: 6px 0 0; font-variant-numeric: tabular-nums; }
 #status { min-height: 1.45em; margin: 8px 0 0; font-size: 0.85rem; color: var(--ink2); }
 footer { margin-top: 16px; font-size: 0.82rem; color: var(--ink2); }
 a { color: var(--accent); }
@@ -75,16 +80,29 @@ a { color: var(--accent); }
         <div class="legend"><span id="lo"></span><i id="ramp"></i><span id="hi"></span></div>
         <div class="legend" id="quantity"></div>
         <p id="status" role="status"></p>
-      </div>
-    </section>
-    <section>
-      <div class="card">
         <div class="row">
           <button id="run" class="primary">Run</button>
           <button id="reset">Reset</button>
           <button id="png">Save image</button>
           <button id="csv">Save curve (CSV)</button>
         </div>
+        <h3>Material points</h3>
+        <fieldset class="choices" id="view"></fieldset>
+        <fieldset class="choices" id="trails"></fieldset>
+        <fieldset class="choices" id="grid"></fieldset>
+        <fieldset class="choices" id="pace"></fieldset>
+        <div class="player">
+          <button id="play">Play history</button>
+          <input type="range" id="timeline" min="0" max="0" step="1" value="0" aria-label="Saved moment of the run">
+          <output id="when"></output>
+        </div>
+        <p id="readout"></p>
+        <div class="row"><button id="clear" hidden>Stop tracking point</button></div>
+        <p class="hint" id="viewNote"></p>
+      </div>
+    </section>
+    <section>
+      <div class="card">
         <label>Notch layout <select id="layout">
           <option value="edge">Single edge notch</option>
           <option value="center">Central crack</option>
@@ -466,7 +484,34 @@ const MPM = (() => {
     };
   }
 
-  return { create, defaults, presets, energy, segmentDistance };
+  // Saved moments of a run, for scrubbing, trails and point tracking. The number of
+  // frames is capped by memory: when full, every other frame is dropped and the
+  // interval between saved frames doubles.
+  function recorder(sim, budget = 48e6) {
+    const limit = Math.max(40, Math.min(150, Math.floor(budget / (24 * sim.n))));
+    const frames = [];
+    let interval = 20, last = -1;
+    function capture() {
+      if (sim.state.steps === last) return;
+      last = sim.state.steps;
+      const { steps, opening, stress, peak } = sim.state;
+      const ux = new Float32Array(sim.n), uy = new Float32Array(sim.n);
+      for (let k = 0; k < sim.n; k++) { ux[k] = sim.x[k] - sim.X0[k]; uy[k] = sim.y[k] - sim.Y0[k]; }
+      frames.push({ steps, opening, stress, peak, ux, uy,
+        exx: Float32Array.from(sim.exx), eyy: Float32Array.from(sim.eyy),
+        gxy: Float32Array.from(sim.gxy), syy: Float32Array.from(sim.syy) });
+      if (frames.length > limit) {
+        const kept = frames.filter((_, i) => i % 2 === 0 || i === frames.length - 1);
+        frames.length = 0;
+        frames.push(...kept);
+        interval *= 2;
+      }
+    }
+    capture();
+    return { frames, limit, capture, afterStep: () => { if (sim.state.steps % interval === 0) capture(); } };
+  }
+
+  return { create, recorder, defaults, presets, energy, segmentDistance };
 })();
 </script>
 
@@ -477,6 +522,7 @@ const MPM = (() => {
   const plate = $('plate'), chart = $('chart');
   const dark = matchMedia('(prefers-color-scheme: dark)');
   let sim, running = false, curve = [], hover = null, error = '', perFrame = 4;
+  let history, viewing = null, playing = false, tracked = null, gridKey = '';
 
   const units = {
     length: v => v + ' % width', angle: v => v + '°', E: v => v + ' GPa', nu: v => (+v).toFixed(2),
@@ -535,28 +581,99 @@ const MPM = (() => {
     $('quantity').textContent = fields[field];
     const margin = 0.07 * w, scale = (w - 2 * margin) / sim.p.width;
     const size = sim.spacing * scale + 0.8;
-    // Each particle is drawn as a rectangle stretched with its own opening strain,
-    // so that a magnified crack band stays continuous instead of splitting into rows.
+    const points = chosen('view') === 'points';
+    // What is on screen: a saved frame, or the live state.
+    const f = viewing === null ? null : history.frames[viewing];
+    const values = f ? f[field] : sim[field];
+    const place = (k, ux, uy) => [margin + (sim.X0[k] + mag * ux) * scale, w - margin - (sim.Y0[k] + mag * uy) * scale];
+    const here = k => f ? place(k, f.ux[k], f.uy[k]) : place(k, sim.x[k] - sim.X0[k], sim.y[k] - sim.Y0[k]);
+    const exx = f ? f.exx : sim.exx, eyy = f ? f.eyy : sim.eyy;
     const paint = k => {
-      const X = sim.X0[k] + mag * (sim.x[k] - sim.X0[k]);
-      const Y = sim.Y0[k] + mag * (sim.y[k] - sim.Y0[k]);
-      const wx = size * (1 + Math.min(8, mag * Math.max(0, sim.exx[k])));
-      const wy = size * (1 + Math.min(8, mag * Math.max(0, sim.eyy[k])));
-      g.fillRect(margin + X * scale - wx / 2, w - margin - Y * scale - wy / 2, wx, wy);
+      const [px, py] = here(k);
+      if (points) {
+        // One dot per material point, so that separation between points stays visible.
+        const d = Math.max(1.6, 0.62 * sim.spacing * scale);
+        g.fillRect(px - d / 2, py - d / 2, d, d);
+      } else {
+        // A rectangle stretched with the point's own opening strain, so that a
+        // magnified crack band stays continuous instead of splitting into rows.
+        const wx = size * (1 + Math.min(8, mag * Math.max(0, exx[k])));
+        const wy = size * (1 + Math.min(8, mag * Math.max(0, eyy[k])));
+        g.fillRect(px - wx / 2, py - wy / 2, wx, wy);
+      }
     };
+    const showGrid = chosen('grid') === 'on';
+    const drawGrid = () => {
+      g.strokeStyle = css('--ink2');
+      g.globalAlpha = 0.28;
+      g.lineWidth = 0.5;
+      g.beginPath();
+      for (let i = 0; i <= sim.p.cells; i++) {
+        const a = margin + i * sim.h * scale;
+        g.moveTo(a, margin); g.lineTo(a, w - margin);
+        g.moveTo(margin, a); g.lineTo(w - margin, a);
+      }
+      g.stroke();
+      g.globalAlpha = 1;
+    };
+    if (showGrid && points) drawGrid();
     const bins = colours.map(() => []), slot = [];
     for (let k = 0; k < sim.n; k++) {
       if (sim.notch[k]) { slot.push(k); continue; }
-      const t = 0.5 + 0.5 * sim[field][k] / limit;
+      const t = 0.5 + 0.5 * values[k] / limit;
       bins[Math.max(0, Math.min(63, Math.round(t * 63) || 0))].push(k);
     }
     for (let b = 0; b < 64; b++) {
       g.fillStyle = colours[b];
       bins[b].forEach(paint);
     }
-    // The notch is drawn last in the background colour, so it reads as an opening slot.
-    g.fillStyle = css('--surface');
+    // The notch: a slot in the background colour, or faint dots among the material points.
+    g.fillStyle = css(points ? '--line' : '--surface');
     slot.forEach(paint);
+    if (showGrid && !points) drawGrid();
+
+    // Paths through the saved frames, up to the moment shown.
+    const past = history.frames.slice(0, viewing === null ? history.frames.length : viewing + 1);
+    const path = k => {
+      past.forEach((q, i) => {
+        const [px, py] = place(k, q.ux[k], q.uy[k]);
+        if (i) g.lineTo(px, py); else g.moveTo(px, py);
+      });
+      g.lineTo(...here(k));
+    };
+    if (chosen('trails') === 'on') {
+      const side = 2 * sim.p.cells, step = Math.max(1, Math.round(side / 12));
+      g.strokeStyle = css('--ink');
+      g.lineWidth = 1.2;
+      g.beginPath();
+      const ends = [];
+      for (let i = step >> 1; i < side; i += step) {
+        for (let j = step >> 1; j < side; j += step) { const k = i * side + j; path(k); ends.push(k); }
+      }
+      g.stroke();
+      g.fillStyle = css('--ink');
+      for (const k of ends) { g.beginPath(); g.arc(...here(k), 1.8, 0, 7); g.fill(); }
+    }
+    if (tracked !== null) {
+      g.strokeStyle = css('--ink');
+      g.lineWidth = 2;
+      g.beginPath(); path(tracked); g.stroke();
+      // Open circle where the point started, filled marker where it is now.
+      g.beginPath(); g.arc(...place(tracked, 0, 0), 4, 0, 7); g.stroke();
+      g.fillStyle = css('--accent');
+      g.beginPath(); g.arc(...here(tracked), 6, 0, 7); g.fill(); g.stroke();
+      const ux = f ? f.ux[tracked] : sim.x[tracked] - sim.X0[tracked];
+      const uy = f ? f.uy[tracked] : sim.y[tracked] - sim.Y0[tracked];
+      $('readout').textContent =
+        `Point ${tracked}: started at x ${(sim.X0[tracked] * 1000).toFixed(1)} mm, y ${(sim.Y0[tracked] * 1000).toFixed(1)} mm. ` +
+        `Moved x ${(ux * 1e6).toFixed(2)} µm, y ${(uy * 1e6).toFixed(2)} µm. ` +
+        `Strain x ${(exx[tracked] * 100).toFixed(3)} %, y ${(eyy[tracked] * 100).toFixed(3)} %.`;
+    } else {
+      $('readout').textContent = 'Click or tap the plate to track one material point.';
+    }
+    $('clear').hidden = tracked === null;
+    $('viewNote').textContent = `Movement is magnified ×${mag}; real displacements are a few µm to a few hundred µm.` +
+      (showGrid ? ' The grid stays put while the points move. A magnified point that appears to cross a grid line may not have.' : '');
     drawEdges(g, w, margin);
   }
 
@@ -630,6 +747,12 @@ const MPM = (() => {
     curve.forEach((c, i) => i ? g.lineTo(X(c[0]), Y(c[1])) : g.moveTo(X(c[0]), Y(c[1])));
     g.stroke();
 
+    if (viewing !== null) {
+      const f = history.frames[viewing];
+      g.fillStyle = css('--ink');
+      g.beginPath(); g.arc(X(f.opening * 1e6), Y(f.stress / 1e6), 4, 0, 7); g.fill();
+    }
+
     if (hover !== null && curve.length) {
       const target = (hover - L) / (w - L - R) * xmax;
       let best = curve[0];
@@ -644,12 +767,19 @@ const MPM = (() => {
   }
 
   function draw() {
-    const s = sim.state;
+    const s = viewing === null ? sim.state : history.frames[viewing];
     $('sStress').textContent = (s.stress / 1e6).toFixed(2) + ' MPa';
     $('sPeak').textContent = (s.peak / 1e6).toFixed(2) + ' MPa';
     $('sDisp').textContent = (s.opening * 1e6).toFixed(1) + ' µm';
-    $('run').textContent = running ? 'Pause' : sim.finished() ? 'Replay' : 'Run';
-    const progress = sim.finished() ? 'Finished.' : running ? 'Running…' : s.steps ? 'Paused.' : 'Press Run to start loading.';
+    $('run').textContent = running ? 'Pause' : sim.finished() ? 'Run again' : 'Run';
+    $('play').textContent = playing ? 'Stop' : 'Play history';
+    $('play').disabled = running || history.frames.length < 2;
+    const count = history.frames.length;
+    $('timeline').max = count - 1;
+    $('timeline').value = viewing === null ? count - 1 : viewing;
+    $('when').textContent = `${(s.opening * 1e6).toFixed(1)} µm`;
+    const progress = viewing !== null ? (playing ? 'Playing the saved run…' : 'Showing a saved moment.')
+      : sim.finished() ? 'Finished.' : running ? 'Running…' : sim.state.steps ? 'Paused.' : 'Press Run to start loading.';
     $('status').textContent = error || [...sim.warnings, sim.drive ? progress : ''].join(' ').trim();
     const { edge, component } = sim.p.measure;
     $('chartTitle').textContent =
@@ -685,6 +815,11 @@ const MPM = (() => {
     ['compression', 'Compression'], ['fixedEnd', 'One end fixed, one pulled'], ['custom', 'Custom']]);
   buttons('mEdge', 'Edge', names.map(v => [v, capital(v)]));
   buttons('mComp', 'Force', [['normal', 'Normal'], ['shear', 'Shear']]);
+  buttons('view', 'View', [['continuum', 'Continuum'], ['points', 'Material points']]);
+  buttons('trails', 'Trails', [['off', 'Off'], ['on', 'On']]);
+  buttons('grid', 'Grid', [['off', 'Off'], ['on', 'On']]);
+  buttons('pace', 'Speed', [['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']]);
+  choose('pace', 'normal');
 
   const enableSpeeds = () => {
     for (const name of names) {
@@ -736,6 +871,13 @@ const MPM = (() => {
         edges: readEdges(), measure: { edge: chosen('mEdge'), component: chosen('mComp') }
       });
       curve = [[0, 0]];
+      // A tracked point keeps its number only while the particle layout is the same.
+      const key = `${sim.p.cells}`;
+      if (key !== gridKey) tracked = null;
+      gridKey = key;
+      history = MPM.recorder(sim);
+      viewing = null;
+      playing = false;
       $('energies').textContent =
         `Fracture energy: G_Ic = ${sim.p.Gf.toFixed(1)} J/m², G_IIc = ${sim.p.Gc.toFixed(0)} J/m². Friction angle ${sim.p.phi}°.`;
     } catch (e) {
@@ -746,17 +888,35 @@ const MPM = (() => {
 
   function frame() {
     if (!running) return;
+    const pace = chosen('pace');
     const start = performance.now();
-    for (let i = 0; i < perFrame && !sim.finished(); i++) {
+    // Slow takes a few steps per screen refresh; fast redraws less often.
+    const steps = pace === 'slow' ? Math.min(3, perFrame) : perFrame * (pace === 'fast' ? 3 : 1);
+    let done = 0;
+    for (; done < steps && !sim.finished(); done++) {
       sim.step();
+      history.afterStep();
       if (sim.state.steps % 20 === 0) curve.push([sim.state.opening * 1e6, sim.state.stress / 1e6]);
     }
     // Aim for about 25 ms of solver work per frame on any device.
-    const spent = performance.now() - start;
-    perFrame = Math.max(1, Math.min(60, Math.round(perFrame * 25 / Math.max(spent, 1))));
-    if (sim.finished()) running = false;
+    const spent = (performance.now() - start) / Math.max(1, done);
+    perFrame = Math.max(1, Math.min(60, Math.round(25 / Math.max(spent, 0.01))));
+    if (sim.finished()) { running = false; history.capture(); }
     draw();
     if (running) requestAnimationFrame(frame);
+  }
+
+  // Replay of the saved frames, at a chosen number of frames per second.
+  let shownAt = 0;
+  function playback(now) {
+    if (!playing) return;
+    if (now - shownAt >= 1000 / { slow: 6, normal: 18, fast: 45 }[chosen('pace')]) {
+      shownAt = now;
+      if (viewing >= history.frames.length - 1) playing = false;
+      else viewing++;
+      draw();
+    }
+    if (playing) requestAnimationFrame(playback);
   }
 
   function save(name, url) {
@@ -768,11 +928,45 @@ const MPM = (() => {
   $('run').onclick = () => {
     if (error || !sim.drive) return;
     if (sim.finished()) reset();
+    viewing = null;
+    playing = false;
     running = !running;
+    if (!running) history.capture();
     draw();
     if (running) requestAnimationFrame(frame);
   };
   $('reset').onclick = reset;
+  $('play').onclick = () => {
+    playing = !playing;
+    if (playing) {
+      // Start over when already at the end.
+      if (viewing === null || viewing >= history.frames.length - 1) viewing = 0;
+      requestAnimationFrame(playback);
+    }
+    draw();
+  };
+  $('timeline').oninput = () => {
+    if (running) history.capture();
+    running = false;
+    playing = false;
+    viewing = +$('timeline').value;
+    draw();
+  };
+  for (const id of ['view', 'trails', 'grid']) $(id).oninput = () => draw();
+  $('clear').onclick = () => { tracked = null; draw(); };
+  plate.onclick = e => {
+    const w = plate.getBoundingClientRect().width, margin = 0.07 * w, scale = (w - 2 * margin) / sim.p.width;
+    const mag = +$('mag').value, f = viewing === null ? null : history.frames[viewing];
+    let best = null, distance = 14;
+    for (let k = 0; k < sim.n; k++) {
+      if (sim.notch[k]) continue;
+      const ux = f ? f.ux[k] : sim.x[k] - sim.X0[k], uy = f ? f.uy[k] : sim.y[k] - sim.Y0[k];
+      const d = Math.hypot(e.offsetX - margin - (sim.X0[k] + mag * ux) * scale,
+        e.offsetY - w + margin + (sim.Y0[k] + mag * uy) * scale);
+      if (d < distance) { best = k; distance = d; }
+    }
+    if (best !== null) { tracked = best; draw(); }
+  };
   $('png').onclick = () => save('crack.png', plate.toDataURL('image/png'));
   $('csv').onclick = () => {
     const text = 'displacement_um,edge_stress_MPa\n' + curve.map(c => `${c[0].toFixed(3)},${c[1].toFixed(4)}`).join('\n') + '\n';
