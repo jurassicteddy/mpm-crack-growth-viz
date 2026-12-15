@@ -27,7 +27,11 @@ p.sub { margin: 0 0 14px; color: var(--ink2); }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
 .card + .card { margin-top: 16px; }
 canvas { display: block; width: 100%; }
-canvas[hidden] { display: none; }
+[hidden] { display: none !important; }
+:root { --accent2: #c2620a; }
+@media (prefers-color-scheme: dark) { :root { --accent2: #f0a04b; } }
+.tipread { font-size: 0.78rem; color: var(--ink2); margin: 4px 0 0; line-height: 1.35; }
+.tipread b { color: var(--ink); font-weight: 600; }
 #plate { aspect-ratio: 1 / 1; touch-action: manipulation; }
 #chart { height: clamp(130px, 18vh, 220px); touch-action: none; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
@@ -112,6 +116,7 @@ a { color: var(--accent); }
         </div>
         <h2 id="chartTitle">Edge stress (MPa) against displacement (µm)</h2>
         <canvas id="chart" aria-label="Load against opening curve"></canvas>
+        <p class="tipread" id="tipReadout"></p>
       </div>
     </section>
     <section>
@@ -168,8 +173,11 @@ a { color: var(--accent); }
         <div id="edges"></div>
         <p class="hint">Speeds are in m/s, +x to the right and +y up, between −0.3 and 0.3. An empty box leaves that direction free.</p>
         <h3>Load curve shows</h3>
+        <fieldset class="choices" id="mQuantity"></fieldset>
+        <fieldset class="choices" id="mTip"></fieldset>
         <fieldset class="choices" id="mEdge"></fieldset>
         <fieldset class="choices" id="mComp"></fieldset>
+        <p class="hint" id="tipNote"></p>
       </div>
       <div class="card" id="sweepCard">
         <h2>Crack angle sweep</h2>
@@ -510,10 +518,112 @@ const MPM = (() => {
         state.travel > travelLimit;
     }
 
-    return {
+    const sim = {
       p, n, h, dt, spacing, mass, segments, state, step, finished, edges, reactions, warnings, drive,
-      x, y, X0, Y0, vx, vy, exx, eyy, gxy, sxx, syy, sxy, damage, slip, notch, locked
+      x, y, X0, Y0, vx, vy, exx, eyy, gxy, sxx, syy, sxy, damage, slip, notch, locked,
+      tipDefs: tipDefinitions(p, segments), tipBase: null
     };
+    // The tip starts at the end of the notch, so the first geodesic length is the length to ignore.
+    sim.tipBase = sim.tipDefs.map(def => crackFront(sim, def).length);
+    sim.tips = () => tipData(sim);
+    return sim;
+  }
+
+  // ---- Crack tips ----
+  // A tip is the far end of the damaged cluster that starts at the notch mouth. Lengths below are
+  // in particle spacings. Stress, strain and K are averaged over undamaged material just ahead of
+  // the tip; the opening is the relative displacement of the two faces near the notch mouth.
+  const TIP = { near: 4, far: 14, width: 1.5, mouth: 2.5, damaged: 0.5, back: 4 };
+
+  function tipDefinitions(p, segments) {
+    if (!segments.length) return [];
+    if (p.layout === 'center') {
+      const [x1, y1, x2, y2] = segments[0], mouth = [(x1 + x2) / 2, (y1 + y2) / 2];
+      return [{ end: [x1, y1], mouth }, { end: [x2, y2], mouth }];
+    }
+    return segments.map(([x1, y1, x2, y2]) => ({ end: [x2, y2], mouth: [x1, y1] }));
+  }
+
+  // Geodesic distance, through damaged particles, from the notch mouth to every reachable one.
+  function crackFront(sim, def) {
+    const { n, spacing: s, X0, Y0, damage, notch } = sim;
+    const side = Math.round(Math.sqrt(n));
+    const len = Math.hypot(def.end[0] - def.mouth[0], def.end[1] - def.mouth[1]) || 1;
+    const dir = [(def.end[0] - def.mouth[0]) / len, (def.end[1] - def.mouth[1]) / len];
+    const allowed = k => (notch[k] || damage[k] > TIP.damaged) &&
+      (X0[k] - def.mouth[0]) * dir[0] + (Y0[k] - def.mouth[1]) * dir[1] >= -s;
+    let seed = -1, best = Infinity;
+    for (let k = 0; k < n; k++) {
+      if (!notch[k]) continue;
+      const d = Math.hypot(X0[k] - def.mouth[0], Y0[k] - def.mouth[1]);
+      if (d < best) { best = d; seed = k; }
+    }
+    const dist = new Map([[seed, 0]]), parent = new Map(), queue = [seed];
+    while (queue.length) {
+      const k = queue.pop(), i = Math.floor(k / side), j = k - i * side, g = dist.get(k);
+      for (let di = -1; di <= 1; di++) {
+        for (let dj = -1; dj <= 1; dj++) {
+          const a = i + di, b = j + dj;
+          if ((!di && !dj) || a < 0 || b < 0 || a >= side || b >= side) continue;
+          const m = a * side + b;
+          if (!allowed(m)) continue;
+          const next = g + (di && dj ? Math.SQRT2 : 1) * s;
+          if (!(next < (dist.has(m) ? dist.get(m) : Infinity))) continue;
+          dist.set(m, next); parent.set(m, k); queue.push(m);
+        }
+      }
+    }
+    let tip = seed;
+    for (const [k, g] of dist) if (g > dist.get(tip) || (g === dist.get(tip) && k < tip)) tip = k;
+    return { tip, length: dist.get(tip), parent, dir };
+  }
+
+  // Everything measured at each crack tip, in SI units. A value is null when there is no
+  // undamaged material ahead of the tip to sample (for example once the plate has parted).
+  function tipData(sim) {
+    const { spacing: s, X0, Y0, x, y, damage, notch, sxx, syy, sxy, exx, eyy, gxy, tipDefs, tipBase } = sim;
+    return tipDefs.map((def, index) => {
+      const front = crackFront(sim, def);
+      // Local crack direction: from a few particles back along the path to the tip.
+      let back = front.tip;
+      for (let i = 0; i < TIP.back && front.parent.has(back); i++) back = front.parent.get(back);
+      let ux = X0[front.tip] - X0[back], uy = Y0[front.tip] - Y0[back];
+      const norm = Math.hypot(ux, uy);
+      if (norm > 0) { ux /= norm; uy /= norm; } else { [ux, uy] = front.dir; }
+      const nx = -uy, ny = ux;
+      const out = { k: front.tip, x: X0[front.tip], y: Y0[front.tip], dir: [ux, uy],
+        growth: Math.max(0, front.length - (tipBase ? tipBase[index] : front.length)),
+        sn: null, tau: null, en: null, KI: null, KII: null, opening: null, samples: 0 };
+      let count = 0, sn = 0, tau = 0, en = 0, KI = 0, KII = 0;
+      for (let k = 0; k < sim.n; k++) {
+        if (notch[k] || damage[k] > TIP.damaged) continue;
+        const dx = X0[k] - out.x, dy = Y0[k] - out.y;
+        const a = dx * ux + dy * uy, l = dx * nx + dy * ny;
+        if (a < TIP.near * s || a > TIP.far * s || Math.abs(l) > TIP.width * s) continue;
+        const sigma = sxx[k] * nx * nx + syy[k] * ny * ny + 2 * sxy[k] * nx * ny;
+        const shear = (syy[k] - sxx[k]) * nx * ny * -1 + sxy[k] * (nx * nx - ny * ny);
+        const eps = exx[k] * nx * nx + eyy[k] * ny * ny + gxy[k] * nx * ny;
+        const f = Math.sqrt(2 * Math.PI * a);
+        sn += sigma; tau += shear; en += eps; KI += sigma * f; KII += shear * f; count++;
+      }
+      if (count) {
+        Object.assign(out, { sn: sn / count, tau: tau / count, en: en / count, KI: KI / count, KII: KII / count, samples: count });
+      }
+      // Opening across the original notch line, around the notch mouth.
+      const mx = def.mouth[0], my = def.mouth[1];
+      const len = Math.hypot(def.end[0] - mx, def.end[1] - my) || 1;
+      const mnx = -(def.end[1] - my) / len, mny = (def.end[0] - mx) / len;
+      let plus = 0, minus = 0, np = 0, nm = 0;
+      for (let k = 0; k < sim.n; k++) {
+        if (notch[k]) continue;
+        const dx = X0[k] - mx, dy = Y0[k] - my;
+        if (Math.hypot(dx, dy) > TIP.mouth * s) continue;
+        const u = (x[k] - X0[k]) * mnx + (y[k] - Y0[k]) * mny;
+        if (dx * mnx + dy * mny >= 0) { plus += u; np++; } else { minus += u; nm++; }
+      }
+      if (np && nm) out.opening = plus / np - minus / nm;
+      return out;
+    });
   }
 
   // Saved moments of a run, for scrubbing, trails and point tracking. The number of
@@ -529,7 +639,7 @@ const MPM = (() => {
       const { steps, opening, stress, peak } = sim.state;
       const ux = new Float32Array(sim.n), uy = new Float32Array(sim.n);
       for (let k = 0; k < sim.n; k++) { ux[k] = sim.x[k] - sim.X0[k]; uy[k] = sim.y[k] - sim.Y0[k]; }
-      frames.push({ steps, opening, stress, peak, ux, uy,
+      frames.push({ steps, opening, stress, peak, ux, uy, tips: sim.tips(),
         exx: Float32Array.from(sim.exx), eyy: Float32Array.from(sim.eyy),
         gxy: Float32Array.from(sim.gxy), syy: Float32Array.from(sim.syy) });
       if (frames.length > limit) {
@@ -578,7 +688,7 @@ const MPM = (() => {
     return { advance, results, total: jobs.length };
   }
 
-  return { create, recorder, defaults, presets, energy, segmentDistance, horizontalAngle, sweep };
+  return { create, recorder, defaults, presets, energy, segmentDistance, horizontalAngle, sweep, TIP };
 })();
 </script>
 
@@ -590,6 +700,7 @@ const MPM = (() => {
   const dark = matchMedia('(prefers-color-scheme: dark)');
   let sim, running = false, curve = [], hover = null, error = '', perFrame = 4;
   let history, viewing = null, playing = false, tracked = null, gridKey = '';
+  let tipSeries = [];      // crack-tip data at the same moments as the load curve
 
   const units = {
     length: v => v + ' % width', angle: v => v + '°', E: v => v + ' GPa', nu: v => (+v).toFixed(2),
@@ -741,6 +852,15 @@ const MPM = (() => {
     $('clear').hidden = tracked === null;
     $('viewNote').textContent = `Movement is magnified ×${mag}; real displacements are a few µm to a few hundred µm.` +
       (showGrid ? ' The grid stays put while the points move. A magnified point that appears to cross a grid line may not have.' : '');
+    // Crack tips: a ring in the colour of that tip's curve.
+    const tips = viewing === null ? (tipSeries[tipSeries.length - 1] || []) : f.tips;
+    tips.forEach((d, i) => {
+      const [cx, cy] = here(d.k);
+      for (const [colour, width] of [['--surface', 5], [i ? '--accent2' : '--accent', 2.5]]) {
+        g.strokeStyle = css(colour); g.lineWidth = width;
+        g.beginPath(); g.arc(cx, cy, 7, 0, 7); g.stroke();
+      }
+    });
     drawEdges(g, w, margin);
   }
 
@@ -788,14 +908,53 @@ const MPM = (() => {
     return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * e;
   }
 
+  // What the curve under the plate shows, as lines of [displacement in µm, value or null].
+  const TIPQ = {
+    sn: { name: 'Stress normal to the crack', unit: 'MPa', floor: 1, get: d => d.sn === null ? null : d.sn / 1e6 },
+    growth: { name: 'Crack growth', unit: 'mm', floor: 5, get: d => d.growth * 1e3 },
+    opening: { name: 'Crack opening at the mouth', unit: 'µm', floor: 5, get: d => d.opening === null ? null : d.opening * 1e6 },
+    strain: { name: 'Strain normal to the crack', unit: '%', floor: 0.01, get: d => d.en === null ? null : d.en * 100 },
+    K: { name: 'Estimated K_I', unit: 'MPa√m', floor: 0.2, get: d => d.KI === null ? null : d.KI / 1e6 }
+  };
+
+  function chartContent() {
+    const live = viewing === null, f = live ? null : history.frames[viewing];
+    const q = chosen('mQuantity');
+    if (q === 'edge' || !sim.tipDefs.length) {
+      const pts = curve.slice();
+      if (live && sim.state.steps) pts.push([sim.state.opening * 1e6, sim.state.stress / 1e6]);
+      const { edge, component } = sim.p.measure;
+      return {
+        title: `${edge[0].toUpperCase() + edge.slice(1)} edge ${component} stress (MPa) against displacement (µm)`,
+        floor: 1, unit: 'MPa', ref: null,
+        series: [{ name: '', color: '--accent', pts, dot: f ? [f.opening * 1e6, f.stress / 1e6] : (sim.state.steps ? pts[pts.length - 1] : null) }]
+      };
+    }
+    const spec = TIPQ[q], wanted = chosen('mTip');
+    const which = sim.tipDefs.map((_, i) => i).filter(i => wanted === 'both' || +wanted === i);
+    const series = which.map(i => {
+      const pts = tipSeries.map((tips, s) => [curve[s][0], spec.get(tips[i])]);
+      const dot = f ? [f.opening * 1e6, spec.get(f.tips[i])] : (pts.length > 1 ? pts[pts.length - 1] : null);
+      return { name: `Tip ${i + 1}`, color: i ? '--accent2' : '--accent', pts, dot: dot && dot[1] !== null ? dot : null };
+    });
+    return {
+      title: `${spec.name} at ${which.length > 1 ? 'both tips' : 'tip ' + (which[0] + 1)} (${spec.unit}) against displacement (µm)`,
+      floor: spec.floor, unit: spec.unit, series,
+      ref: q === 'K' ? { value: sim.p.K1 / 1e6, label: `input K_Ic ${(sim.p.K1 / 1e6).toFixed(2)}` } : null
+    };
+  }
+
   function drawChart() {
     const [g, w, ht] = fit(chart);
     g.clearRect(0, 0, w, ht);
-    const L = 34, R = 8, T = 8, B = 20;
-    const xmax = niceMax(Math.max(20, ...curve.map(c => c[0])) );
-    const low = Math.min(0, ...curve.map(c => c[1])), high = Math.max(0, ...curve.map(c => c[1]));
-    const ymax = niceMax(Math.max(1, high));
-    const ymin = low < -0.05 ? -niceMax(-low) : 0;
+    const content = chartContent();
+    $('chartTitle').textContent = content.title;
+    const L = 38, R = 8, T = 8, B = 20;
+    const all = content.series.flatMap(s => s.pts.filter(p => p[1] !== null));
+    const xmax = niceMax(Math.max(20, ...all.map(c => c[0])));
+    const low = Math.min(0, ...all.map(c => c[1])), high = Math.max(0, ...all.map(c => c[1]), content.ref ? content.ref.value : 0);
+    const ymax = niceMax(Math.max(content.floor, high));
+    const ymin = low < -0.05 * ymax ? -niceMax(-low) : 0;
     const X = v => L + v / xmax * (w - L - R);
     const Y = v => ht - B - (Math.max(ymin, v) - ymin) / (ymax - ymin) * (ht - T - B);
     g.font = '11px system-ui, sans-serif';
@@ -805,39 +964,65 @@ const MPM = (() => {
       g.strokeStyle = css('--grid');
       g.beginPath(); g.moveTo(L, Y(yv)); g.lineTo(w - R, Y(yv)); g.stroke();
       g.fillStyle = css('--ink2');
-      g.textAlign = 'right'; g.fillText(+yv.toFixed(2), L - 5, Y(yv) + 4);
+      g.textAlign = 'right'; g.fillText(+yv.toPrecision(3), L - 5, Y(yv) + 4);
       g.textAlign = i === 4 ? 'right' : 'center'; g.fillText(+xv.toFixed(1), X(xv), ht - 5);
     }
-    g.strokeStyle = css('--accent');
-    g.lineWidth = 2; g.lineJoin = 'round';
-    g.beginPath();
-    curve.forEach((c, i) => i ? g.lineTo(X(c[0]), Y(c[1])) : g.moveTo(X(c[0]), Y(c[1])));
-    const now = [sim.state.opening * 1e6, sim.state.stress / 1e6];
-    g.lineTo(X(now[0]), Y(now[1]));
-    g.stroke();
-    // During playback the dot marks the moment shown; otherwise the current state.
-    if (viewing === null && sim.state.steps) {
-      g.fillStyle = css('--ink');
-      g.beginPath(); g.arc(X(now[0]), Y(now[1]), 4, 0, 7); g.fill();
+    if (content.ref) {
+      g.setLineDash([5, 4]); g.strokeStyle = css('--ink2');
+      g.beginPath(); g.moveTo(L, Y(content.ref.value)); g.lineTo(w - R, Y(content.ref.value)); g.stroke(); g.setLineDash([]);
+      g.fillStyle = css('--ink2'); g.textAlign = 'left'; g.fillText(content.ref.label, L + 4, Y(content.ref.value) - 4);
+    }
+    for (const s of content.series) {
+      g.strokeStyle = css(s.color);
+      g.lineWidth = 2; g.lineJoin = 'round';
+      g.beginPath();
+      let pen = false;
+      for (const [x, v] of s.pts) {
+        if (v === null) { pen = false; continue; }
+        if (pen) g.lineTo(X(x), Y(v)); else g.moveTo(X(x), Y(v));
+        pen = true;
+      }
+      g.stroke();
+      if (s.dot) {
+        g.fillStyle = css('--ink');
+        g.beginPath(); g.arc(X(s.dot[0]), Y(s.dot[1]), 4, 0, 7); g.fill();
+      }
+    }
+    if (content.series.length > 1) {
+      g.textAlign = 'right';
+      content.series.forEach((s, i) => { g.fillStyle = css(s.color); g.fillText('— ' + s.name, w - R, T + 10 + 13 * i); });
     }
 
-    if (viewing !== null) {
-      const f = history.frames[viewing];
-      g.fillStyle = css('--ink');
-      g.beginPath(); g.arc(X(f.opening * 1e6), Y(f.stress / 1e6), 4, 0, 7); g.fill();
-    }
-
-    if (hover !== null && curve.length) {
+    const first = content.series[0].pts;
+    if (hover !== null && first.length) {
       const target = (hover - L) / (w - L - R) * xmax;
-      let best = curve[0];
-      for (const c of curve) if (Math.abs(c[0] - target) < Math.abs(best[0] - target)) best = c;
+      let best = 0;
+      first.forEach((c, i) => { if (Math.abs(c[0] - target) < Math.abs(first[best][0] - target)) best = i; });
       g.strokeStyle = css('--ink2'); g.lineWidth = 1;
-      g.beginPath(); g.moveTo(X(best[0]), T); g.lineTo(X(best[0]), ht - B); g.stroke();
-      g.fillStyle = css('--accent');
-      g.beginPath(); g.arc(X(best[0]), Y(best[1]), 4, 0, 7); g.fill();
+      g.beginPath(); g.moveTo(X(first[best][0]), T); g.lineTo(X(first[best][0]), ht - B); g.stroke();
+      const bits = [];
+      content.series.forEach(s => {
+        const v = s.pts[best] ? s.pts[best][1] : null;
+        if (v === null) return;
+        g.fillStyle = css(s.color);
+        g.beginPath(); g.arc(X(s.pts[best][0]), Y(v), 4, 0, 7); g.fill();
+        bits.push((s.name ? s.name + ' ' : '') + (+v.toPrecision(3)) + ' ' + content.unit);
+      });
       g.fillStyle = css('--ink'); g.textAlign = 'right';
-      g.fillText(`${best[0].toFixed(1)} µm, ${best[1].toFixed(2)} MPa`, w - R, T + 10);
+      g.fillText(`${first[best][0].toFixed(1)} µm: ${bits.join(', ')}`, w - R, ht - B - 5);
     }
+  }
+
+  // The numbers behind the tip markers, for the moment on screen.
+  function tipReadout() {
+    if (!sim.tipDefs.length) return '';
+    const tips = viewing === null ? (tipSeries[tipSeries.length - 1] || sim.tips()) : history.frames[viewing].tips;
+    const num = (v, scale, digits, unit) => v === null ? '–' : `${(v * scale).toFixed(digits)} ${unit}`;
+    return tips.map((d, i) =>
+      `<b>Tip ${i + 1}</b> (x ${(d.x * 1000).toFixed(1)} mm, y ${(d.y * 1000).toFixed(1)} mm): growth ${(d.growth * 1000).toFixed(1)} mm · ` +
+      `σ<sub>n</sub> ${num(d.sn, 1e-6, 2, 'MPa')} · τ ${num(d.tau, 1e-6, 2, 'MPa')} · ε<sub>n</sub> ${num(d.en, 100, 4, '%')} · ` +
+      `K<sub>I</sub> ${num(d.KI, 1e-6, 2, 'MPa√m')} · K<sub>II</sub> ${num(d.KII, 1e-6, 2, 'MPa√m')} · opening ${num(d.opening, 1e6, 1, 'µm')}`
+    ).join('<br>');
   }
 
   function draw() {
@@ -855,9 +1040,7 @@ const MPM = (() => {
     const progress = viewing !== null ? (playing ? 'Playing the saved run…' : 'Showing a saved moment.')
       : sim.finished() ? 'Finished.' : running ? 'Running…' : sim.state.steps ? 'Paused.' : 'Press Run to start loading.';
     $('status').textContent = error || [...sim.warnings, sim.drive ? progress : ''].join(' ').trim();
-    const { edge, component } = sim.p.measure;
-    $('chartTitle').textContent =
-      `${edge[0].toUpperCase() + edge.slice(1)} edge ${component} stress (MPa) against displacement (µm)`;
+    $('tipReadout').innerHTML = tipReadout();
     $('modeNote').textContent = modeNotes[chosen('preset')];
     drawPlate();
     drawChart();
@@ -887,6 +1070,9 @@ const MPM = (() => {
   }
   buttons('preset', '', [['tension', 'Tension'], ['shear', 'Shear'], ['mixed', 'Tension with shear'],
     ['compression', 'Compression'], ['fixedEnd', 'One end fixed, one pulled'], ['custom', 'Custom']]);
+  buttons('mQuantity', 'Curve', [['edge', 'Edge load'], ['sn', 'Tip stress'], ['growth', 'Crack growth'],
+    ['opening', 'Crack opening'], ['strain', 'Tip strain'], ['K', 'Estimated K']]);
+  buttons('mTip', 'Tip', [['both', 'Both'], ['0', 'Tip 1'], ['1', 'Tip 2']]);
   buttons('mEdge', 'Edge', names.map(v => [v, capital(v)]));
   buttons('mComp', 'Force', [['normal', 'Normal'], ['shear', 'Shear']]);
   buttons('view', 'View', [['continuum', 'Continuum'], ['points', 'Material points']]);
@@ -949,6 +1135,17 @@ const MPM = (() => {
       (centre ? '' : ' Edge notches: 30°–90°.');
   }
 
+  // The Tip row only matters with two tips; the note says how the tip numbers are found.
+  function tipControls() {
+    const two = sim.tipDefs.length > 1;
+    $('mTip').hidden = !two;
+    if (!two && chosen('mTip') !== 'both') choose('mTip', 'both');
+    if (!two) { choose('mTip', 'both'); }
+    $('tipNote').textContent = 'Tip stress, strain and K are averaged over undamaged material 4–14 particle spacings ahead of the ' +
+      'tip (a tip is the far end of the damaged material that starts at the notch mouth); the opening is measured across the notch line near its mouth. ' +
+      'Estimated K is a rough indicator. Edge and Force apply to Edge load.';
+  }
+
   function reset() {
     running = false;
     error = '';
@@ -957,6 +1154,7 @@ const MPM = (() => {
     try {
       sim = MPM.create(formParams());
       curve = [[0, 0]];
+      tipSeries = [sim.tips()];
       // A tracked point keeps its number only while the particle layout is the same.
       const key = `${sim.p.cells}`;
       if (key !== gridKey) tracked = null;
@@ -969,6 +1167,7 @@ const MPM = (() => {
     } catch (e) {
       error = e.message;
     }
+    if (!error) tipControls();
     draw();
   }
 
@@ -982,7 +1181,7 @@ const MPM = (() => {
     for (; done < steps && !sim.finished(); done++) {
       sim.step();
       history.afterStep();
-      if (sim.state.steps % 20 === 0) curve.push([sim.state.opening * 1e6, sim.state.stress / 1e6]);
+      if (sim.state.steps % 20 === 0) { curve.push([sim.state.opening * 1e6, sim.state.stress / 1e6]); tipSeries.push(sim.tips()); }
     }
     // Aim for about 25 ms of solver work per frame on any device.
     const spent = (performance.now() - start) / Math.max(1, done);
@@ -1038,7 +1237,7 @@ const MPM = (() => {
     viewing = +$('timeline').value;
     draw();
   };
-  for (const id of ['view', 'trails', 'grid']) $(id).oninput = () => draw();
+  for (const id of ['view', 'trails', 'grid', 'mQuantity', 'mTip']) $(id).oninput = () => draw();
   $('clear').onclick = () => { tracked = null; draw(); };
   plate.onclick = e => {
     const w = plate.getBoundingClientRect().width, margin = 0.07 * w, scale = (w - 2 * margin) / sim.p.width;
@@ -1055,7 +1254,14 @@ const MPM = (() => {
   };
   $('png').onclick = () => save('crack.png', plate.toDataURL('image/png'));
   $('csv').onclick = () => {
-    const text = 'displacement_um,edge_stress_MPa\n' + curve.map(c => `${c[0].toFixed(3)},${c[1].toFixed(4)}`).join('\n') + '\n';
+    // The first two columns are the load curve; then, for each tip, what is measured there.
+    const columns = ['growth_mm', 'normal_stress_MPa', 'shear_stress_MPa', 'normal_strain_pct', 'K_I_est_MPa_sqrt_m', 'K_II_est_MPa_sqrt_m', 'opening_um'];
+    const cell = (v, scale, digits) => v === null ? '' : (v * scale).toFixed(digits);
+    const header = ['displacement_um', 'edge_stress_MPa', ...sim.tipDefs.flatMap((_, i) => columns.map(c => `tip${i + 1}_${c}`))];
+    const rows = curve.map((c, s) => [c[0].toFixed(3), c[1].toFixed(4), ...(tipSeries[s] || []).flatMap(d => [
+      cell(d.growth, 1e3, 3), cell(d.sn, 1e-6, 4), cell(d.tau, 1e-6, 4), cell(d.en, 100, 5),
+      cell(d.KI, 1e-6, 4), cell(d.KII, 1e-6, 4), cell(d.opening, 1e6, 3)])]);
+    const text = header.join(',') + '\n' + rows.map(r => r.join(',')).join('\n') + '\n';
     const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
     save('load_curve.csv', url);
     setTimeout(() => URL.revokeObjectURL(url), 1000);

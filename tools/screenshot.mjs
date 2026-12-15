@@ -94,6 +94,9 @@ const cases = {
   angle45: () => capture('angle45.png', 1100, 960, 'center', { angle: 45 }),
   angle0: () => capture('angle0.png', 1100, 960, 'center', { angle: 0 }),
   edgeLimits: () => capture('edge_limits.png', 1100, 960, 'edge', { angle: 10, sweep: true }),
+  tipsK: () => capture('tips_k.png', 1100, 960, 'center', { buttons: [['mQuantity', 'K']] }),
+  tipsGrowth: () => capture('tips_growth.png', 1100, 960, 'double', { buttons: [['mQuantity', 'growth']] }),
+  tipsOpening: () => capture('tips_opening.png', 1100, 960, 'edge', { buttons: [['mQuantity', 'opening']] }),
   sweep: () => capture('sweep.png', 1100, 960, 'center', { sweep: true }),
   sweepPhone: () => capture('sweep_phone.png', 390, 800, 'center', { sweep: true }),
 };
