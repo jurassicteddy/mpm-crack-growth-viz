@@ -89,3 +89,86 @@ test('the crack crosses the plate, with similar load and energy on two grids', (
 test('a grid too coarse for the material is rejected', () => {
   assert.throws(() => MPM.create({ cells: 10, ft: 40e6, Gf: 20 }), /Cell too large/);
 });
+
+// Stretch an intact plate and average the stress and strain in its central part.
+function elastic(options, opening = 8e-6) {
+  const sim = MPM.create({ cells: 40, layout: 'none', ft: 40e6, Gf: 1e5, ...options });
+  while (sim.state.opening < opening) sim.step();
+  const mean = { exx: 0, eyy: 0, sxx: 0, syy: 0, sxy: 0 };
+  let count = 0;
+  for (let k = 0; k < sim.n; k++) {
+    if (Math.abs(sim.X0[k] / sim.p.width - 0.5) < 0.25 && Math.abs(sim.Y0[k] / sim.p.width - 0.5) < 0.25) {
+      for (const key in mean) mean[key] += sim[key][k];
+      count++;
+    }
+  }
+  for (const key in mean) mean[key] /= count;
+  return { sim, mean };
+}
+
+const close = (value, exact, tolerance, what) =>
+  assert.ok(Math.abs(value / exact - 1) < tolerance, `${what}: ${value} against ${exact}`);
+
+test('rollers on the sides give the uniaxial-strain solution', () => {
+  const edges = MPM.presets.tension(0.06);
+  edges.left = edges.right = { type: 'roller' };
+  const { sim, mean } = elastic({ edges });
+  const { E, nu } = sim.p;
+  const modulus = E * (1 - nu) / ((1 + nu) * (1 - 2 * nu));
+  close(mean.syy, modulus * mean.eyy, 0.02, 'stress');
+  close(sim.state.stress, modulus * mean.eyy, 0.05, 'top reaction');
+});
+
+test('pulling left and right is the same as pulling top and bottom', () => {
+  const upright = elastic({});
+  const sideways = elastic({
+    edges: { left: { type: 'moving', vx: -0.03 }, right: { type: 'moving', vx: 0.03 } },
+    measure: { edge: 'right', component: 'normal' }
+  });
+  close(sideways.sim.state.stress, upright.sim.state.stress, 1e-6, 'reaction');
+});
+
+test('shear: the edge force balances the shear stress across the middle', () => {
+  // Loaded further than the other elastic checks: damping and inertia add a small, roughly
+  // constant force to the reaction, which would swamp a small shear load.
+  const { sim, mean } = elastic({ edges: MPM.presets.shear(0.06), measure: { edge: 'top', component: 'shear' } }, 30e-6);
+  const side = 2 * sim.p.cells;
+  let section = 0;
+  for (let i = 0; i < side; i++) section += (sim.sxy[i * side + side / 2 - 1] + sim.sxy[i * side + side / 2]) / 2;
+  assert.ok(mean.sxy > 0);
+  close(sim.state.stress, section / side, 0.05, 'top shear reaction');
+});
+
+test('a fixed edge stays put while the opposite edge moves', () => {
+  const { sim } = elastic({ edges: MPM.presets.fixedEnd(0.06) });
+  const side = 2 * sim.p.cells;
+  let low = 0, high = 0;
+  for (let i = 0; i < side; i++) {
+    low += sim.y[i * side] - sim.Y0[i * side];
+    high += sim.y[i * side + side - 1] - sim.Y0[i * side + side - 1];
+  }
+  assert.ok(Math.abs(low / high) < 0.02, `bottom ${low / side}, top ${high / side}`);
+});
+
+test('driving one edge matches driving both until the crack runs', () => {
+  const edges = MPM.presets.fixedEnd(0.06);
+  edges.bottom = { type: 'roller' };            // free to contract sideways, as in 'tension'
+  const sims = [MPM.create({ cells: 50 }), MPM.create({ cells: 50, edges })];
+  while (sims.every(s => s.state.newCracked === 0) && sims[0].state.steps < 30000) {
+    sims.forEach(s => s.step());
+    // The mean of the two reactions cancels the small damping force on the moving body.
+    const [a, b] = sims.map(s => (s.reactions[0][1] - s.reactions[1][1]) / 2);
+    if (sims[0].state.steps % 100 === 0) close(b, a, 0.01, 'load before cracking');
+  }
+  // Once the crack runs, small asymmetries change its history, so the peaks agree less closely.
+  const peaks = [undefined, edges].map(e => run({ cells: 50, edges: e }).sim.state.peak);
+  close(peaks[1], peaks[0], 0.08, 'peak');
+});
+
+test('boundary conditions that cannot load the plate are reported', () => {
+  const still = MPM.create({ cells: 20, edges: { bottom: { type: 'fixed' } } });
+  assert.match(still.warnings.join(), /No edge is moving/);
+  const unloaded = MPM.create({ cells: 20, measure: { edge: 'left', component: 'normal' } });
+  assert.match(unloaded.warnings.join(), /free in this direction/);
+  assert.throws(() => MPM.create({ cells: 20, edges: { top: { type: 'glued' } } }), /Unknown boundary type/);
+});

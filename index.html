@@ -45,6 +45,12 @@ select { background: var(--surface); color: var(--ink); border: 1px solid var(--
 .stats div { font-size: 0.78rem; color: var(--ink2); }
 .stats b { display: block; font-size: 1.15rem; color: var(--ink); font-weight: 600; }
 h2 { font-size: 0.95rem; margin: 0 0 8px; }
+details { margin-top: 8px; font-size: 0.9rem; }
+summary { cursor: pointer; padding: 6px 0; }
+.edge { display: grid; grid-template-columns: 4rem minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 6px; align-items: center; margin: 6px 0; }
+.edge input { width: 100%; min-width: 0; font: inherit; padding: 3px 6px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+.edge input:disabled { opacity: 0.45; }
+.hint { color: var(--ink2); font-size: 0.8rem; margin: 4px 0 0; }
 #status { min-height: 1.45em; margin: 8px 0 0; font-size: 0.85rem; color: var(--ink2); }
 footer { margin-top: 16px; font-size: 0.82rem; color: var(--ink2); }
 a { color: var(--accent); }
@@ -53,7 +59,7 @@ a { color: var(--accent); }
 <body>
 <main>
   <h1>Crack growth with the material point method</h1>
-  <p class="sub">A notched 100 mm square plate is pulled apart, top and bottom. The crack path is not prescribed: it follows from the stress field. Runs entirely in your browser.</p>
+  <p class="sub">A notched 100 mm square plate is loaded at its edges, which you can hold or move. The crack path is not prescribed: it follows from the stress field. Runs entirely in your browser.</p>
   <div class="layout">
     <section>
       <div class="card">
@@ -79,6 +85,14 @@ a { color: var(--accent); }
         <label>Notch angle <input type="range" id="angle" min="-45" max="45" step="5" value="0"><output></output></label>
         <label>Tensile strength <input type="range" id="ft" min="3" max="10" step="0.5" value="5"><output></output></label>
         <label>Fracture energy <input type="range" id="gf" min="20" max="150" step="10" value="50"><output></output></label>
+        <label>Boundary conditions <select id="preset">
+          <option value="tension">Tension</option>
+          <option value="shear">Shear</option>
+          <option value="mixed">Tension with shear</option>
+          <option value="compression">Compression</option>
+          <option value="fixedEnd">One end fixed, one pulled</option>
+          <option value="custom">Custom</option>
+        </select></label>
         <label>Loading speed <input type="range" id="speed" min="0.02" max="0.3" step="0.02" value="0.06"><output></output></label>
         <label>Grid cells per side <select id="cells">
           <option value="50">50 (fast)</option>
@@ -90,14 +104,29 @@ a { color: var(--accent); }
           <option value="syy">Vertical stress</option>
         </select></label>
         <label>Deformation shown <input type="range" id="mag" min="1" max="200" step="1" value="40"><output></output></label>
+        <details id="edgePanel">
+          <summary>Edit each edge</summary>
+          <div id="edges"></div>
+          <p class="hint">Speeds are in m/s, +x to the right and +y up, between −0.3 and 0.3. An empty box leaves that direction free.</p>
+        </details>
+        <label>Load curve edge <select id="mEdge">
+          <option value="top">Top</option>
+          <option value="bottom">Bottom</option>
+          <option value="left">Left</option>
+          <option value="right">Right</option>
+        </select></label>
+        <label>Load curve force <select id="mComp">
+          <option value="normal">Normal</option>
+          <option value="shear">Shear</option>
+        </select></label>
       </div>
       <div class="card">
         <div class="stats">
-          <div>Nominal stress<b id="sStress">0.00 MPa</b></div>
+          <div>Edge stress<b id="sStress">0.00 MPa</b></div>
           <div>Peak<b id="sPeak">0.00 MPa</b></div>
-          <div>Opening<b id="sDisp">0.0 µm</b></div>
+          <div>Displacement<b id="sDisp">0.0 µm</b></div>
         </div>
-        <h2>Nominal stress (MPa) against grip opening (µm)</h2>
+        <h2 id="chartTitle">Edge stress (MPa) against displacement (µm)</h2>
         <canvas id="chart" aria-label="Load against opening curve"></canvas>
       </div>
     </section>
@@ -121,12 +150,14 @@ const MPM = (() => {
     rho: 2500,            // density [kg/m^3]
     ft: 5e6,              // tensile strength [Pa]
     Gf: 50,               // fracture energy [J/m^2]
-    speed: 0.06,          // relative grip speed [m/s]
+    speed: 0.06,          // drive speed used by the boundary presets [m/s]
+    edges: null,          // boundary conditions per edge; null = the 'tension' preset
+    measure: { edge: 'top', component: 'normal' },  // which reaction the load curve shows
     layout: 'edge',       // 'edge' | 'center' | 'double' | 'none'
     length: 0.3,          // notch length / width
     angle: 0,             // notch angle from horizontal [deg]
     damping: 2e4,         // grid velocity damping [1/s]
-    grips: true,          // false: free body (used by the momentum test)
+    grips: true,          // false: all edges free (used by the momentum test)
     bandFactor: 3.0       // crack band width / cell size (calibrated, see README)
   };
 
@@ -145,6 +176,30 @@ const MPM = (() => {
     const dx = x2 - x1, dy = y2 - y1;
     const t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)));
     return Math.hypot(x - x1 - t * dx, y - y1 - t * dy);
+  }
+
+  const EDGES = ['top', 'bottom', 'left', 'right'];
+  const free = () => ({ type: 'free' });
+  const fixed = () => ({ type: 'fixed' });
+  const roller = () => ({ type: 'roller' });
+  // A component that is null is left free. +x is to the right, +y is up.
+  const moving = (vx, vy) => ({ type: 'moving', vx, vy });
+
+  const presets = {
+    tension: s => ({ top: moving(null, s / 2), bottom: moving(null, -s / 2), left: free(), right: free() }),
+    shear: s => ({ top: moving(s, 0), bottom: fixed(), left: free(), right: free() }),
+    mixed: s => ({ top: moving(s * Math.SQRT1_2, s * Math.SQRT1_2), bottom: fixed(), left: free(), right: free() }),
+    compression: s => ({ top: moving(null, -s), bottom: roller(), left: free(), right: free() }),
+    fixedEnd: s => ({ top: moving(null, s), bottom: fixed(), left: free(), right: free() })
+  };
+
+  // The velocity [x, y] that an edge imposes; null where it imposes nothing.
+  function imposed(name, edge) {
+    if (edge.type === 'fixed') return [0, 0];
+    if (edge.type === 'roller') return name === 'top' || name === 'bottom' ? [null, 0] : [0, null];
+    if (edge.type === 'moving') return [edge.vx ?? null, edge.vy ?? null];
+    if (edge.type === 'free') return [null, null];
+    throw new Error(`Unknown boundary type "${edge.type}" on the ${name} edge.`);
   }
 
   function create(options = {}) {
@@ -174,13 +229,66 @@ const MPM = (() => {
     const notch = new Uint8Array(n), locked = new Uint8Array(n);
     const gm = new Float64Array(G * G), gx = new Float64Array(G * G), gy = new Float64Array(G * G);
 
+    // Boundary conditions.
+    const edges = p.edges || presets.tension(p.speed);
+    const bc = EDGES.map(name => p.grips ? imposed(name, edges[name] || free()) : [null, null]);
+    for (const v of bc.flat()) {
+      if (v !== null && !Number.isFinite(v)) throw new Error('Edge speeds must be numbers.');
+    }
+    const held = bc.map(v => v[0] !== null || v[1] !== null);
+    const [top, bottom, left, right] = bc.map(v => v.map(c => c || 0));
+    const fastest = Math.max(0, ...bc.flat().map(c => Math.abs(c || 0)));
+    // Speed at which the boundaries move against each other.
+    const drive = Math.max(fastest, Math.abs(top[0] - bottom[0]), Math.abs(top[1] - bottom[1]),
+      Math.abs(right[0] - left[0]), Math.abs(right[1] - left[1]));
+    // Damping acts relative to the mean imposed velocity, so that it does not drag a
+    // plate that is moving as a whole, for instance when only one edge is driven.
+    const reference = [0, 1].map(a => {
+      const set = bc.map(v => v[a]).filter(c => c !== null);
+      return set.length ? set.reduce((s, c) => s + c, 0) / set.length : 0;
+    });
+
+    const measured = EDGES.indexOf(p.measure.edge);
+    const horizontal = measured < 2;                     // top and bottom edges run along x
+    const axis = (p.measure.component === 'normal') === horizontal ? 1 : 0;
+    const outward = p.measure.component === 'normal' && (measured === 1 || measured === 2) ? -1 : 1;
+    // Load is positive when it resists the drive (or points outwards, if nothing drives it).
+    const sign = outward * (Math.sign((bc[measured][axis] || 0) * outward) || 1);
+    const opposite = measured ^ 1;
+    const relative = Math.abs((bc[measured][axis] || 0) - (bc[opposite][axis] || 0));
+
+    const warnings = [];
+    if (p.grips && !drive) warnings.push('No edge is moving, so nothing loads the plate.');
+    else if (p.grips && bc[measured][axis] === null) {
+      warnings.push(`The ${p.measure.edge} edge is free in this direction, so its force is zero.`);
+    }
+
+    // Grid nodes that carry a constraint, with the value per component.
+    const constraints = [];
+    for (let i = 0; i < G; i++) {
+      for (let j = 0; j < G; j++) {
+        const on = [j >= PAD + N - 1, j <= PAD + 1, i <= PAD + 1, i >= PAD + N - 1];
+        for (const a of [0, 1]) {
+          let owners = [0, 1, 2, 3].filter(e => on[e] && bc[e][a] !== null);
+          if (!owners.length) continue;
+          // At a corner a moving edge wins over a held one.
+          const driven = owners.filter(e => bc[e][a] !== 0);
+          if (driven.length) owners = driven;
+          const value = owners.reduce((s, e) => s + bc[e][a], 0) / owners.length;
+          constraints.push({ node: i * G + j, a, value, owners });
+        }
+      }
+    }
+    const reactions = EDGES.map(() => [0, 0]);
+
     const segments = notchSegments(p);
     for (let i = 0, k = 0; i < side; i++) {
       for (let j = 0; j < side; j++, k++) {
         x[k] = (i + 0.5) * spacing;
         y[k] = (j + 0.5) * spacing;
-        // No damage next to the grips, so that the plate does not tear off them.
-        if (p.grips && (y[k] < 3 * h || y[k] > W - 3 * h)) locked[k] = 1;
+        // No damage next to a held or moving edge, so that the plate does not tear off it.
+        if ((held[0] && y[k] > W - 3 * h) || (held[1] && y[k] < 3 * h) ||
+            (held[2] && x[k] < 3 * h) || (held[3] && x[k] > W - 3 * h)) locked[k] = 1;
         for (const s of segments) {
           if (segmentDistance(x[k], y[k], s) <= 0.5 * h) { notch[k] = 1; damage[k] = 1; }
         }
@@ -189,7 +297,7 @@ const MPM = (() => {
     const X0 = x.slice(), Y0 = y.slice();
 
     const rampTime = 10 * W / cp;
-    const state = { time: 0, steps: 0, opening: 0, stress: 0, peak: 0, newCracked: 0 };
+    const state = { time: 0, steps: 0, opening: 0, travel: 0, stress: 0, peak: 0, newCracked: 0 };
 
     function step() {
       gm.fill(0); gx.fill(0); gy.fill(0);
@@ -219,25 +327,24 @@ const MPM = (() => {
         }
       }
 
-      // Grid update and grip velocities.
-      const V = p.speed * Math.min(1, state.time / rampTime);
+      // Grid update, then the boundary conditions.
+      const ramp = Math.min(1, state.time / rampTime);
       const keep = Math.max(0, 1 - p.damping * dt);
-      const jBottom = PAD + 1, jTop = PAD + N - 1;
-      let reactionTop = 0, reactionBottom = 0;
-      for (let i = 0; i < G; i++) {
-        for (let j = 0; j < G; j++) {
-          const node = i * G + j, m = gm[node];
-          if (m <= 0) continue;
-          gx[node] = gx[node] / m * keep;
-          gy[node] = gy[node] / m * keep;
-          if (p.grips && j >= jTop) {
-            reactionTop += m * (V / 2 - gy[node]) / dt;
-            gy[node] = V / 2;
-          } else if (p.grips && j <= jBottom) {
-            reactionBottom += m * (-V / 2 - gy[node]) / dt;
-            gy[node] = -V / 2;
-          }
-        }
+      const refx = reference[0] * ramp, refy = reference[1] * ramp;
+      for (let node = 0; node < gm.length; node++) {
+        const m = gm[node];
+        if (m <= 0) continue;
+        gx[node] = refx + (gx[node] / m - refx) * keep;
+        gy[node] = refy + (gy[node] / m - refy) * keep;
+      }
+      for (const r of reactions) r[0] = r[1] = 0;
+      for (const c of constraints) {
+        const m = gm[c.node];
+        if (m <= 0) continue;
+        const grid = c.a ? gy : gx, target = c.value * ramp;
+        const force = m * (target - grid[c.node]) / dt / c.owners.length;
+        for (const e of c.owners) reactions[e][c.a] += force;
+        grid[c.node] = target;
       }
 
       // Grid to particle, then strain, damage and stress.
@@ -290,24 +397,27 @@ const MPM = (() => {
 
       state.time += dt;
       state.steps++;
-      state.opening += V * dt;
-      // Mean of both grip reactions, per unit plate width.
-      state.stress = (reactionTop - reactionBottom) / 2 / W;
-      if (state.stress > state.peak) state.peak = state.stress;
+      state.travel += drive * ramp * dt;
+      // Relative displacement of the measured edge; the drive travel if it does not move.
+      state.opening += (relative || drive) * ramp * dt;
+      // Reaction on the measured edge, per unit plate width.
+      state.stress = sign * reactions[measured][axis] / W;
+      if (Math.abs(state.stress) > state.peak) state.peak = Math.abs(state.stress);
     }
 
-    // The test is over when the plate has lost its load or has been opened far enough.
+    // The test is over when the plate has lost its load or the edges have moved far enough.
     function finished() {
-      return (state.peak > 0 && state.newCracked > 0 && state.stress < 0.08 * state.peak) || state.opening > 150e-6;
+      return (state.peak > 0 && state.newCracked > 0 && Math.abs(state.stress) < 0.08 * state.peak) ||
+        state.travel > 150e-6;
     }
 
     return {
-      p, n, h, dt, spacing, mass, segments, state, step, finished,
+      p, n, h, dt, spacing, mass, segments, state, step, finished, edges, reactions, warnings, drive,
       x, y, X0, Y0, vx, vy, exx, eyy, sxx, syy, sxy, damage, notch, locked
     };
   }
 
-  return { create, defaults, segmentDistance };
+  return { create, defaults, presets, segmentDistance };
 })();
 </script>
 
@@ -385,15 +495,44 @@ const MPM = (() => {
     // The notch is drawn last in the background colour, so it reads as an opening slot.
     g.fillStyle = css('--surface');
     slot.forEach(paint);
-    // Grip arrows.
+    drawEdges(g, w, margin);
+  }
+
+  // Arrows for moving edges, hatching for fixed ones, rollers for rollers.
+  function drawEdges(g, w, margin) {
     g.strokeStyle = g.fillStyle = css('--ink2');
     g.lineWidth = 1.5;
-    for (let i = 1; i <= 4; i++) {
-      const ax = margin + (w - 2 * margin) * i / 5;
-      for (const [y0, dir] of [[margin * 0.75, -1], [w - margin * 0.75, 1]]) {
-        const tip = y0 + dir * margin * 0.55;
-        g.beginPath(); g.moveTo(ax, y0); g.lineTo(ax, tip); g.stroke();
-        g.beginPath(); g.moveTo(ax, tip + dir * 3); g.lineTo(ax - 4, tip - dir * 3); g.lineTo(ax + 4, tip - dir * 3); g.fill();
+    const line = (x1, y1, x2, y2) => { g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); };
+    const span = w - 2 * margin;
+    // [start point, direction along the edge, outward normal] in screen coordinates.
+    const frames = {
+      top: [[margin, margin], [1, 0], [0, -1]], bottom: [[margin, w - margin], [1, 0], [0, 1]],
+      left: [[margin, margin], [0, 1], [-1, 0]], right: [[w - margin, margin], [0, 1], [1, 0]]
+    };
+    for (const [name, [o, a, out]] of Object.entries(frames)) {
+      const edge = sim.edges[name];
+      const at = (s, d) => [o[0] + a[0] * s + out[0] * d, o[1] + a[1] * s + out[1] * d];
+      if (edge.type === 'fixed') {
+        line(...at(0, 2), ...at(span, 2));
+        for (let s = 6; s < span; s += 12) line(...at(s, 2), ...at(s - 6, margin * 0.45));
+      } else if (edge.type === 'roller') {
+        for (let i = 1; i <= 6; i++) {
+          g.beginPath(); g.arc(...at(span * i / 7, 6), 4, 0, 7); g.stroke();
+        }
+        line(...at(0, 11), ...at(span, 11));
+      } else if (edge.type === 'moving') {
+        const dx = edge.vx || 0, dy = -(edge.vy || 0), length = Math.hypot(dx, dy);
+        if (!length) continue;
+        const ux = dx / length, uy = dy / length, half = margin * 0.38;
+        for (let i = 1; i <= 4; i++) {
+          const [cx, cy] = at(span * i / 5, margin * 0.5);
+          const tx = cx + ux * half, ty = cy + uy * half;
+          line(cx - ux * half, cy - uy * half, tx, ty);
+          g.beginPath(); g.moveTo(tx + ux * 3, ty + uy * 3);
+          g.lineTo(tx - ux * 4 - uy * 4, ty - uy * 4 + ux * 4);
+          g.lineTo(tx - ux * 4 + uy * 4, ty - uy * 4 - ux * 4);
+          g.fill();
+        }
       }
     }
   }
@@ -408,12 +547,15 @@ const MPM = (() => {
     g.clearRect(0, 0, w, ht);
     const L = 34, R = 8, T = 8, B = 20;
     const xmax = niceMax(Math.max(20, ...curve.map(c => c[0])) );
-    const ymax = niceMax(Math.max(1, ...curve.map(c => c[1])));
-    const X = v => L + v / xmax * (w - L - R), Y = v => ht - B - Math.max(0, v) / ymax * (ht - T - B);
+    const low = Math.min(0, ...curve.map(c => c[1])), high = Math.max(0, ...curve.map(c => c[1]));
+    const ymax = niceMax(Math.max(1, high));
+    const ymin = low < -0.05 ? -niceMax(-low) : 0;
+    const X = v => L + v / xmax * (w - L - R);
+    const Y = v => ht - B - (Math.max(ymin, v) - ymin) / (ymax - ymin) * (ht - T - B);
     g.font = '11px system-ui, sans-serif';
     g.lineWidth = 1;
     for (let i = 0; i <= 4; i++) {
-      const yv = ymax * i / 4, xv = xmax * i / 4;
+      const yv = ymin + (ymax - ymin) * i / 4, xv = xmax * i / 4;
       g.strokeStyle = css('--grid');
       g.beginPath(); g.moveTo(L, Y(yv)); g.lineTo(w - R, Y(yv)); g.stroke();
       g.fillStyle = css('--ink2');
@@ -445,19 +587,74 @@ const MPM = (() => {
     $('sPeak').textContent = (s.peak / 1e6).toFixed(2) + ' MPa';
     $('sDisp').textContent = (s.opening * 1e6).toFixed(1) + ' µm';
     $('run').textContent = running ? 'Pause' : sim.finished() ? 'Replay' : 'Run';
-    $('status').textContent = error || (sim.finished() ? 'Finished.' : running ? 'Running…' : s.steps ? 'Paused.' : 'Press Run to start loading.');
+    const progress = sim.finished() ? 'Finished.' : running ? 'Running…' : s.steps ? 'Paused.' : 'Press Run to start loading.';
+    $('status').textContent = error || [...sim.warnings, sim.drive ? progress : ''].join(' ').trim();
+    const { edge, component } = sim.p.measure;
+    $('chartTitle').textContent =
+      `${edge[0].toUpperCase() + edge.slice(1)} edge ${component} stress (MPa) against displacement (µm)`;
     drawPlate();
     drawChart();
+  }
+
+  const names = ['top', 'bottom', 'left', 'right'];
+  for (const name of names) {
+    const title = name[0].toUpperCase() + name.slice(1);
+    $('edges').insertAdjacentHTML('beforeend', `<div class="edge"><span>${title}</span>
+      <select id="${name}-type" aria-label="${title} edge type">
+        <option value="free">Free</option><option value="roller">Roller</option>
+        <option value="fixed">Fixed</option><option value="moving">Moving</option>
+      </select>
+      <input type="number" id="${name}-vx" step="0.01" min="-0.3" max="0.3" placeholder="x free" aria-label="${title} edge x speed">
+      <input type="number" id="${name}-vy" step="0.01" min="-0.3" max="0.3" placeholder="y free" aria-label="${title} edge y speed"></div>`);
+  }
+
+  const enableSpeeds = () => {
+    for (const name of names) {
+      const off = $(name + '-type').value !== 'moving';
+      $(name + '-vx').disabled = $(name + '-vy').disabled = off;
+    }
+    $('speed').disabled = $('preset').value === 'custom';
+  };
+
+  // Fill the edge controls from the chosen preset.
+  function applyPreset() {
+    const preset = $('preset').value;
+    if (preset !== 'custom') {
+      const edges = MPM.presets[preset](+$('speed').value);
+      for (const name of names) {
+        $(name + '-type').value = edges[name].type;
+        for (const c of ['vx', 'vy']) {
+          const v = edges[name][c];
+          $(`${name}-${c}`).value = v === null || v === undefined ? '' : +v.toFixed(4);
+        }
+      }
+    }
+    enableSpeeds();
+  }
+
+  function readEdges() {
+    const speed = id => {
+      const input = $(id);
+      if (input.validity.badInput) throw new Error('Edge speeds must be numbers.');
+      if (input.value === '') return null;
+      const value = Math.max(-0.3, Math.min(0.3, +input.value));
+      if (value !== +input.value) input.value = value;
+      return value;
+    };
+    return Object.fromEntries(names.map(name =>
+      [name, { type: $(name + '-type').value, vx: speed(name + '-vx'), vy: speed(name + '-vy') }]));
   }
 
   function reset() {
     running = false;
     error = '';
     showUnits();
+    enableSpeeds();
     try {
       sim = MPM.create({
         cells: +$('cells').value, layout: $('layout').value, length: $('length').value / 100,
-        angle: +$('angle').value, ft: $('ft').value * 1e6, Gf: +$('gf').value, speed: +$('speed').value
+        angle: +$('angle').value, ft: $('ft').value * 1e6, Gf: +$('gf').value,
+        edges: readEdges(), measure: { edge: $('mEdge').value, component: $('mComp').value }
       });
       curve = [[0, 0]];
     } catch (e) {
@@ -488,7 +685,7 @@ const MPM = (() => {
   }
 
   $('run').onclick = () => {
-    if (error) return;
+    if (error || !sim.drive) return;
     if (sim.finished()) reset();
     running = !running;
     draw();
@@ -497,17 +694,34 @@ const MPM = (() => {
   $('reset').onclick = reset;
   $('png').onclick = () => save('crack.png', plate.toDataURL('image/png'));
   $('csv').onclick = () => {
-    const text = 'opening_um,nominal_stress_MPa\n' + curve.map(c => `${c[0].toFixed(3)},${c[1].toFixed(4)}`).join('\n') + '\n';
+    const text = 'displacement_um,edge_stress_MPa\n' + curve.map(c => `${c[0].toFixed(3)},${c[1].toFixed(4)}`).join('\n') + '\n';
     const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
     save('load_curve.csv', url);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  for (const id of ['layout', 'length', 'angle', 'ft', 'gf', 'speed', 'cells']) $(id).oninput = reset;
+  for (const id of ['layout', 'length', 'angle', 'ft', 'gf', 'cells', 'mEdge', 'mComp']) $(id).oninput = reset;
+  for (const id of ['preset', 'speed']) {
+    $(id).oninput = () => {
+      // The shear preset is best read from the shear force.
+      if (id === 'preset' && $('preset').value !== 'custom') {
+        $('mEdge').value = 'top';
+        $('mComp').value = $('preset').value === 'shear' ? 'shear' : 'normal';
+      }
+      applyPreset();
+      reset();
+    };
+  }
+  for (const name of names) {
+    for (const c of ['type', 'vx', 'vy']) {
+      $(`${name}-${c}`).oninput = () => { $('preset').value = 'custom'; reset(); };
+    }
+  }
   for (const id of ['field', 'mag']) $(id).oninput = () => { showUnits(); draw(); };
   chart.onpointermove = chart.onpointerdown = e => { hover = e.offsetX; drawChart(); };
   chart.onpointerleave = () => { hover = null; drawChart(); };
   new ResizeObserver(() => draw()).observe(plate);
   dark.addEventListener('change', draw);
+  applyPreset();
   reset();
 })();
 </script>

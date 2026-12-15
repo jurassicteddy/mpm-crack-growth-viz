@@ -14,7 +14,7 @@ const page = new URL('../index.html', import.meta.url).href;
 const errors = [];
 
 // One browser per window size: resizing a running one needs extra system access.
-async function capture(name, width, height, layout) {
+async function capture(name, width, height, layout, options = {}) {
   const profile = mkdtempSync(join(tmpdir(), 'crack-viz-'));
   const browser = spawn(firefox, ['--headless', '--no-remote', '--profile', profile,
     '-width', String(width), '-height', String(height), '--remote-debugging-port', '9333']);
@@ -42,7 +42,12 @@ async function capture(name, width, height, layout) {
     const evaluate = async expression =>
       (await send('script.evaluate', { expression, target: { context }, awaitPromise: true })).result.value;
     await send('browsingContext.navigate', { context, url: page, wait: 'complete' });
-    await evaluate(`{ const l = document.getElementById('layout'); l.value = '${layout}'; l.dispatchEvent(new Event('input')); document.getElementById('run').click(); }`);
+    const choose = (id, value) => evaluate(
+      `{ const e = document.getElementById('${id}'); e.value = '${value}'; e.dispatchEvent(new Event('input')); }`);
+    await choose('layout', layout);
+    if (options.preset) await choose('preset', options.preset);
+    if (options.open) await evaluate(`{ document.getElementById('edgePanel').open = true; }`);
+    await evaluate(`{ document.getElementById('run').click(); }`);
     const start = Date.now();
     let status = '';
     while (status !== 'Finished.' && Date.now() - start < 180000) {
@@ -61,6 +66,8 @@ async function capture(name, width, height, layout) {
   }
 }
 
-await capture('desktop.png', 1100, 850, 'edge');
+await capture('desktop.png', 1100, 960, 'edge');
+await capture('shear.png', 1100, 960, 'center', { preset: 'shear' });
+await capture('fixed.png', 1100, 960, 'edge', { preset: 'fixedEnd', open: true });
 await capture('phone.png', 390, 800, 'double');
 console.log('console errors:', errors.length ? errors : 'none');

@@ -1,7 +1,7 @@
 # Crack growth with the material point method
 
-A single HTML file that simulates a notched plate being pulled apart, using the material point
-method (MPM). The crack path is not prescribed: it follows from the stress field.
+A single HTML file that simulates a notched plate being loaded at its edges, using the material
+point method (MPM). The crack path is not prescribed: it follows from the stress field.
 No install, no server, no build step, no third-party libraries.
 
 ![Fully cracked plate with its load curve](docs/desktop.png)
@@ -16,10 +16,40 @@ To host it with GitHub Pages: push this repository, then in *Settings → Pages*
 ## What you can change
 
 Notch layout (edge, central, two offset), notch length and angle, tensile strength, fracture
-energy, loading speed, grid resolution, coloring (damage or vertical stress) and the
-magnification of the deformation. The load curve can be saved as CSV and the plate as PNG.
+energy, boundary conditions, loading speed, grid resolution, coloring (damage or vertical
+stress) and the magnification of the deformation. The load curve can be saved as CSV and the
+plate as PNG.
 
 ![Stress concentration at the notch tip before the crack runs](docs/stress.png)
+
+## Boundary conditions
+
+Pick a preset, or open **Edit each edge** and set the top, bottom, left and right edges yourself.
+Conditions apply to a whole edge.
+
+| Type | Meaning |
+|---|---|
+| Free | no constraint |
+| Roller | held perpendicular to the edge, free to slide along it |
+| Fixed | held in both directions |
+| Moving | x and y speeds in m/s (+x right, +y up, at most 0.3); an empty box leaves that direction free |
+
+| Preset (V = loading speed) | Top | Bottom |
+|---|---|---|
+| Tension (default) | moving, y = +V/2 | moving, y = −V/2 |
+| Shear | moving, x = V, y = 0 | fixed |
+| Tension with shear | moving, x = y = V/√2 | fixed |
+| Compression | moving, y = −V | roller |
+| One end fixed, one pulled | moving, y = +V | fixed |
+
+The left and right edges are free in every preset. Choose which edge, and which force (normal or
+shear), the load curve shows. The value is the force divided by the plate width, positive when it
+resists the drive; for an edge that is not driven, positive means outward (normal) or towards +x
+or +y (shear). Changing any of these settings restarts the run.
+
+Where edges with different conditions meet, a moving edge takes precedence at the corner.
+
+![Shear loading of a central crack](docs/shear.png)
 
 ## Method
 
@@ -31,7 +61,8 @@ magnification of the deformation. The load curve can be saved as CSV and the pla
   Damaged material keeps its resistance to volumetric compression only.
 - The crack band is taken as 3 cells wide. This factor was calibrated here, so that the energy
   put into the default case is close to fracture energy × ligament length.
-- The top and bottom edges move apart at a ramped speed. A strip next to each cannot damage.
+- Edge speeds are ramped up from zero. A strip next to every held or moving edge cannot damage.
+- A light damping acts relative to the mean imposed velocity.
 
 ## Checks
 
@@ -45,6 +76,12 @@ magnification of the deformation. The load curve can be saved as CSV and the pla
 | Default case, 50 and 70 cells | crack crosses the plate; peak within 3 %, energy within 5 % of each other |
 | Energy put in, default case | within 25 % of fracture energy × ligament |
 | Too coarse a grid | rejected with a message |
+| Rollers on both sides | uniaxial-strain stress within 2 % |
+| Pulling left–right against top–bottom | same reaction |
+| Shear preset | top force within 5 % of the shear stress summed across mid-height |
+| Fixed edge | stays put while the opposite edge moves |
+| One edge driven against both | same load within 1 % until first cracking; peak within 8 % |
+| Conditions that cannot load the plate | reported |
 
 Measured for the default case:
 
@@ -68,8 +105,18 @@ Measured for the default case:
   fracture energy, or fast loading, the work done is several times fracture energy × ligament
   (one case tried: 6.4 J against 1.4 J).
 - Fast loading or some settings add secondary damage next to the grips.
-- A run stops when the load falls below 8 % of its peak, or at 150 µm opening, so the curve
-  does not reach zero.
+- A run stops when the load falls below 8 % of its peak, or when the edges have moved 150 µm,
+  so the curve does not reach zero.
+- The peak is less certain than the grid table suggests. Driving one edge instead of both gave
+  2.64 MPa against 2.81 MPa (roller bottom, 50 cells), because small asymmetries change how the
+  crack runs. At 0.02 m/s the default peak was 2.60 MPa against 2.81 MPa at 0.06 m/s.
+- The edge force includes damping and inertia: about 0.05 MPa at 0.06 m/s in one shear check,
+  which matters when the load is small.
+- The crack-band factor was calibrated in tension only. Energy under shear or mixed loading is
+  unverified.
+- The compression preset shows little of real compressive fracture: the model has no
+  compressive failure or crack-face friction.
+- Damage can appear along the border of the protected strip next to a held edge.
 - The solver runs on the main browser thread; 100 cells is slow, especially on phones.
 - Browser testing so far: Firefox on macOS. Chrome, Edge, Safari and real phones are untested.
 
