@@ -31,3 +31,8 @@ references:
       - {family-names: "Bažant", given-names: "Zdeněk P."}
       - {family-names: Oh, given-names: B. H.}
     doi: 10.1007/BF02486267
+  - type: article
+    title: "Analysis of stresses and strains near the end of a crack traversing a plate"
+    authors:
+      - {family-names: Irwin, given-names: G. R.}
+    doi: 10.1115/1.4011547

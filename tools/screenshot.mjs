@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Drive index.html in headless Firefox (WebDriver BiDi): run it, check for errors, save screenshots.
+// Drive mpm_BC_viz.html in headless Firefox (WebDriver BiDi): run it, check for errors, save screenshots.
 // Usage: node tools/screenshot.mjs [output-directory]     FIREFOX=/path/to/firefox overrides the binary.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ const firefox = process.env.FIREFOX || '/Applications/Firefox.app/Contents/MacOS
 const out = resolve(process.argv[2] || 'shots');
 mkdirSync(out, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const page = new URL('../index.html', import.meta.url).href;
+const page = new URL('../mpm_BC_viz.html', import.meta.url).href;
 const errors = [];
 
 // One browser per window size: resizing a running one needs extra system access.
@@ -47,7 +47,7 @@ async function capture(name, width, height, layout, options = {}) {
     await evaluate(`{ document.getElementById('run').click(); }`);
     const start = Date.now();
     let status = '';
-    while (status !== 'Finished.' && Date.now() - start < 180000) {
+    while (status !== 'Finished.' && Date.now() - start < 400000) {
       await sleep(1000);
       status = await evaluate(`document.getElementById('status').textContent`);
     }
@@ -66,5 +66,6 @@ async function capture(name, width, height, layout, options = {}) {
 await capture('desktop.png', 1100, 960, 'edge');
 await capture('shear.png', 1100, 960, 'center', { preset: 'shear' });
 await capture('fixed.png', 1100, 960, 'edge', { preset: 'fixedEnd' });
+await capture('compression.png', 1100, 960, 'center', { preset: 'compression' });
 await capture('phone.png', 390, 800, 'double');
 console.log('console errors:', errors.length ? errors : 'none');

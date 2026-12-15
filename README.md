@@ -4,23 +4,57 @@ A single HTML file that simulates a notched plate being loaded at its edges, usi
 point method (MPM). The crack path is not prescribed: it follows from the stress field.
 No install, no server, no build step, no third-party libraries.
 
+> ## ▶ [**Run the simulation: `mpm_BC_viz.html`**](mpm_BC_viz.html)
+> Download or clone this repository, open that file in a web browser and press **Run**.
+> (GitHub's file view shows the source; the page runs from your disk or from GitHub Pages.)
+
 ![Fully cracked plate with its load curve](docs/desktop.png)
 
 ## Run it
 
-Open `index.html` in a current web browser and press **Run**.
+Open [**`mpm_BC_viz.html`**](mpm_BC_viz.html) in a current web browser and press **Run**.
 
 To host it with GitHub Pages: push this repository, then in *Settings → Pages* choose
-*Deploy from a branch*, branch `main`, folder `/ (root)`.
+*Deploy from a branch*, branch `main`, folder `/ (root)`. The site address opens `index.html`,
+which forwards to `mpm_BC_viz.html`.
 
 ## What you can change
 
-Notch layout (edge, central, two offset), notch length and angle, tensile strength, fracture
-energy, boundary conditions, loading speed, grid resolution, coloring (damage or vertical
-stress) and the magnification of the deformation. The load curve can be saved as CSV and the
-plate as PNG.
+Notch layout (edge, central, two offset), notch length and angle, material properties,
+boundary conditions, loading speed, grid resolution and the magnification of the deformation.
+The plate can be colored by vertical, horizontal or shear strain (in %, with an adjustable ±
+range) or by vertical stress. The load curve can be saved as CSV and the plate as PNG.
 
-![Stress concentration at the notch tip before the crack runs](docs/stress.png)
+## Material
+
+| Input | Range | Default |
+|---|---|---|
+| Young's modulus E | 5–80 GPa | 20 GPa |
+| Poisson's ratio ν | 0–0.45 | 0.2 |
+| Tensile strength | 3–10 MPa | 5 MPa |
+| Compressive strength (uniaxial) | 10–200 MPa | 50 MPa |
+| Mode I toughness K_Ic | 0.6–2 MPa√m | 1.02 MPa√m |
+| Mode II toughness K_IIc | 1.5–8 MPa√m | 3 MPa√m |
+
+Each toughness sets a fracture energy through Irwin's relation in plane strain,
+G = K²(1−ν²)/E [4]. K_Ic controls tensile cracking; K_IIc controls how quickly shear failure
+softens.
+
+| Deformation mode | What mainly acts |
+|---|---|
+| Tension, one end pulled | tensile strength, K_Ic |
+| Shear, tension with shear | tensile strength, K_Ic; compressive strength and K_IIc only where compressed material fails in shear |
+| Compression | compressive strength, K_IIc; tensile cracks can still form |
+
+There is no combined mixed-mode criterion: the tensile and shear mechanisms act independently.
+
+**The toughness you type is not necessarily the toughness the plate shows.** In a check against
+linear elastic fracture mechanics for a central crack (breaking load, secant width correction,
+E = 20 GPa, ν = 0.2), the recovered K_Ic was 0.55 to 1.62 times the input, depending on the
+tensile strength, K_Ic itself and the notch length. The smeared process zone is often as long as
+the notch. For quantitative fracture toughness use a sharp-crack method instead.
+
+![Shear bands around a central crack in compression](docs/compression.png)
 
 ## Boundary conditions
 
@@ -56,6 +90,9 @@ Where edges with different conditions meet, a moving edge takes precedence at th
 - 100 mm square plate, 2D plane strain, small strain; E = 20 GPa, ν = 0.2, density 2500 kg/m³.
 - MLS-MPM / APIC particle–grid transfer with quadratic B-splines, explicit time stepping,
   4 particles per cell [1, 2].
+- Shear failure: Mohr–Coulomb plasticity with a fixed 35° friction angle and no dilation, only
+  where the in-plane mean stress is compressive and there is no tensile damage. Cohesion follows
+  from the compressive strength and softens to 10 % as plastic slip accumulates.
 - Isotropic damage driven by the largest principal effective stress (Rankine), with
   exponential softening. The softening is scaled with the cell size (crack band model [3]).
   Damaged material keeps its resistance to volumetric compression only.
@@ -82,6 +119,12 @@ Where edges with different conditions meet, a moving edge takes precedence at th
 | Fixed edge | stays put while the opposite edge moves |
 | One edge driven against both | same load within 1 % until first cracking; peak within 8 % |
 | Conditions that cannot load the plate | reported |
+| Toughness to fracture energy | G = K²(1−ν²)/E |
+| E = 60 GPa, ν = 0.35 | plane-strain stiffness within 2 % |
+| Intact plate in compression, 50 and 100 MPa | peak within 3 % of the compressive strength |
+| Compression with side rollers | shear failure starts within 3 % of the Mohr–Coulomb stress |
+| Notched plate in compression | weaker than intact, and weaker with lower K_IIc |
+| Default tension with and without compressive strength | same peak |
 
 Measured for the default case:
 
@@ -90,6 +133,9 @@ Measured for the default case:
 | 50 | 2.81 | 3.93 | 3.50 |
 | 70 | 2.81 | 3.98 | 3.50 |
 | 100 | 2.79 | 3.95 | 3.50 |
+
+(These use G = 50 J/m². The page's default slider value, K_Ic = 1.02 MPa√m, gives 49.9 J/m² and a
+peak of 2.80 MPa at 70 cells.)
 
 `node tools/explore.mjs '{"layout":"double"}'` prints a summary and a text picture of the damage.
 `node tools/screenshot.mjs` drives the page in headless Firefox and saves screenshots.
@@ -105,8 +151,11 @@ Measured for the default case:
   fracture energy, or fast loading, the work done is several times fracture energy × ligament
   (one case tried: 6.4 J against 1.4 J).
 - Fast loading or some settings add secondary damage next to the grips.
-- A run stops when the load falls below 8 % of its peak, or when the edges have moved 150 µm,
-  so the curve does not reach zero.
+- A run stops when the load falls below 8 % of its peak, or at a travel limit set from the
+  strength and modulus, so the curve does not reach zero.
+- With ductile settings (high K_IIc) the compressive peak can exceed the compressive strength,
+  by up to 16 % in one case tried (30 MPa), because the protected end strips restrain the plate.
+- Compression runs take much longer than tension runs, about a minute or more.
 - The peak is less certain than the grid table suggests. Driving one edge instead of both gave
   2.64 MPa against 2.81 MPa (roller bottom, 50 cells), because small asymmetries change how the
   crack runs. At 0.02 m/s the default peak was 2.60 MPa against 2.81 MPa at 0.06 m/s.
@@ -114,23 +163,25 @@ Measured for the default case:
   which matters when the load is small.
 - The crack-band factor was calibrated in tension only. Energy under shear or mixed loading is
   unverified.
-- The compression preset shows little of real compressive fracture: the model has no
-  compressive failure or crack-face friction.
+- Compressive failure is a simple shear law: no cap, no dilation, no crack-face contact and a
+  fixed friction angle. It has been checked against hand solutions, not against experiments.
 - Damage can appear along the border of the protected strip next to a held edge.
 - The solver runs on the main browser thread; 100 cells is slow, especially on phones.
 - Browser testing so far: Firefox on macOS. Chrome, Edge, Safari and real phones are untested.
 
-## Third-party software and credits
+## GitHub repositories referred to, and credits
 
 The page has **no runtime dependencies** and no code is copied from another project.
 
-| Repository | Used for | License |
+| Repository | How this tool relates to it | License |
 |---|---|---|
-| [actions/checkout](https://github.com/actions/checkout) (v7) | CI only | MIT |
-| [actions/setup-node](https://github.com/actions/setup-node) (v7) | CI only | MIT |
 | [yuanming-hu/taichi_mpm](https://github.com/yuanming-hu/taichi_mpm) | Reference implementation of the MLS-MPM method [2]; not used as code | MIT |
-
-Tests use Node's built-in `node:test`; screenshots use a locally installed Firefox.
+| [geomechanics/mpm](https://github.com/geomechanics/mpm) | This is a side project of work on a fork of it; none of its code is used here | MIT |
+| [nodejs/node](https://github.com/nodejs/node) | Runs the tests and tools (built-in `node:test`); not needed to use the page | MIT and others, see its `LICENSE` |
+| [mozilla-firefox/firefox](https://github.com/mozilla-firefox/firefox) | Browser driven by `tools/screenshot.mjs` | MPL-2.0 and others |
+| [actions/checkout](https://github.com/actions/checkout) (v7) | CI workflow | MIT |
+| [actions/setup-node](https://github.com/actions/setup-node) (v7) | CI workflow | MIT |
+| [actions/runner-images](https://github.com/actions/runner-images) | The `ubuntu-latest` machine the CI workflow runs on | MIT |
 
 ## References
 
@@ -144,6 +195,9 @@ Tests use Node's built-in `node:test`; screenshots use a locally installed Firef
 3. Z.P. Bažant, B.H. Oh (1983). Crack band theory for fracture of concrete.
    *Matériaux et Constructions* 16, 155–177.
    [doi:10.1007/BF02486267](https://doi.org/10.1007/BF02486267)
+4. G.R. Irwin (1957). Analysis of stresses and strains near the end of a crack traversing a
+   plate. *Journal of Applied Mechanics* 24(3), 361–364.
+   [doi:10.1115/1.4011547](https://doi.org/10.1115/1.4011547)
 
 ## License
 

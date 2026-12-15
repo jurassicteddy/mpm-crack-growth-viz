@@ -72,7 +72,8 @@ a { color: var(--accent); }
     <section>
       <div class="card">
         <canvas id="plate" aria-label="Deformed plate coloured by the selected field"></canvas>
-        <div class="legend"><span id="lo">intact</span><i id="ramp"></i><span id="hi">cracked</span></div>
+        <div class="legend"><span id="lo"></span><i id="ramp"></i><span id="hi"></span></div>
+        <div class="legend" id="quantity"></div>
         <p id="status" role="status"></p>
       </div>
     </section>
@@ -91,18 +92,29 @@ a { color: var(--accent); }
         </select></label>
         <label>Notch length <input type="range" id="length" min="10" max="50" step="5" value="30"><output></output></label>
         <label>Notch angle <input type="range" id="angle" min="-45" max="45" step="5" value="0"><output></output></label>
-        <label>Tensile strength <input type="range" id="ft" min="3" max="10" step="0.5" value="5"><output></output></label>
-        <label>Fracture energy <input type="range" id="gf" min="20" max="150" step="10" value="50"><output></output></label>
         <label>Grid cells per side <select id="cells">
           <option value="50">50 (fast)</option>
           <option value="70" selected>70</option>
           <option value="100">100 (slow)</option>
         </select></label>
         <label>Colour by <select id="field">
-          <option value="damage">Damage</option>
+          <option value="eyy">Vertical strain</option>
+          <option value="exx">Horizontal strain</option>
+          <option value="gxy">Shear strain</option>
           <option value="syy">Vertical stress</option>
         </select></label>
+        <label>Strain colour range <input type="range" id="range" min="0.05" max="3" step="0.05" value="0.3"><output></output></label>
         <label>Deformation shown <input type="range" id="mag" min="1" max="200" step="1" value="40"><output></output></label>
+        <h3>Material</h3>
+        <label>Young's modulus E <input type="range" id="E" min="5" max="80" step="5" value="20"><output></output></label>
+        <label>Poisson's ratio ν <input type="range" id="nu" min="0" max="0.45" step="0.05" value="0.2"><output></output></label>
+        <label>Tensile strength <input type="range" id="ft" min="3" max="10" step="0.5" value="5"><output></output></label>
+        <label>Compressive strength <input type="range" id="fc" min="10" max="200" step="5" value="50"><output></output></label>
+        <label>Toughness K_Ic <input type="range" id="k1" min="0.6" max="2" step="0.02" value="1.02"><output></output></label>
+        <label>Toughness K_IIc <input type="range" id="k2" min="1.5" max="8" step="0.25" value="3"><output></output></label>
+        <p class="hint" id="energies"></p>
+        <p class="hint" id="modeNote"></p>
+        <p class="hint">K sets the fracture energy, G = K²(1−ν²)/E. The toughness the plate then shows can differ a lot from it.</p>
         <h3>Boundary conditions</h3>
         <fieldset class="choices" id="preset" aria-label="Preset"></fieldset>
         <label>Loading speed <input type="range" id="speed" min="0.02" max="0.3" step="0.02" value="0.06"><output></output></label>
@@ -127,7 +139,8 @@ a { color: var(--accent); }
     Teaching model: 2D plane strain, small strain, smeared (damage) crack. The crack path depends somewhat on the grid, so do not use it for design.
     Method: Sulsky et al. (1994) <a href="https://doi.org/10.1016/0045-7825(94)90112-0">doi:10.1016/0045-7825(94)90112-0</a>;
     Hu et al. (2018) <a href="https://doi.org/10.1145/3197517.3201293">doi:10.1145/3197517.3201293</a>;
-    Bažant &amp; Oh (1983) <a href="https://doi.org/10.1007/BF02486267">doi:10.1007/BF02486267</a>. MIT licence.
+    Bažant &amp; Oh (1983) <a href="https://doi.org/10.1007/BF02486267">doi:10.1007/BF02486267</a>;
+    Irwin (1957) <a href="https://doi.org/10.1115/1.4011547">doi:10.1115/1.4011547</a>. MIT licence.
   </footer>
 </main>
 
@@ -141,7 +154,13 @@ const MPM = (() => {
     E: 20e9, nu: 0.2,     // elasticity [Pa], [-]
     rho: 2500,            // density [kg/m^3]
     ft: 5e6,              // tensile strength [Pa]
-    Gf: 50,               // fracture energy [J/m^2]
+    fc: 50e6,             // compressive strength [Pa]; 0 switches shear failure off
+    K1: 1.0206e6,         // mode I toughness K_Ic [Pa m^0.5]
+    K2: 3e6,              // mode II toughness K_IIc [Pa m^0.5]
+    Gf: null,             // tensile fracture energy [J/m^2]; null = from K1
+    Gc: null,             // shear fracture energy [J/m^2]; null = from K2
+    phi: 35,              // friction angle [deg]
+    residual: 0.1,        // cohesion left after shear softening, as a fraction
     speed: 0.06,          // drive speed used by the boundary presets [m/s]
     edges: null,          // boundary conditions per edge; null = the 'tension' preset
     measure: { edge: 'top', component: 'normal' },  // which reaction the load curve shows
@@ -194,8 +213,14 @@ const MPM = (() => {
     throw new Error(`Unknown boundary type "${edge.type}" on the ${name} edge.`);
   }
 
+  // Irwin's relation in plane strain: the energy released per unit crack area.
+  const energy = (K, E, nu) => K * K * (1 - nu * nu) / E;
+
   function create(options = {}) {
     const p = Object.assign({}, defaults, options);
+    if (!(p.E > 0 && p.nu >= 0 && p.nu < 0.5)) throw new Error('Young\'s modulus must be positive and Poisson\'s ratio from 0 to below 0.5.');
+    p.Gf = p.Gf ?? energy(p.K1, p.E, p.nu);
+    p.Gc = p.Gc ?? energy(p.K2, p.E, p.nu);
     const W = p.width, N = p.cells, h = W / N;
     const PAD = 4;                       // empty cells around the plate
     const G = N + 2 * PAD + 1;           // grid nodes per direction
@@ -210,7 +235,15 @@ const MPM = (() => {
     const eps0 = p.ft / p.E;
     const hb = p.bandFactor * h;
     const soft = p.Gf / (p.ft * hb) - eps0 / 2;          // exponential softening strain
-    if (!(soft > 0)) throw new Error('Cell too large for this strength and fracture energy: increase the grid cells or the fracture energy.');
+    if (!(soft > 0)) throw new Error('Cell too large for this strength, toughness and modulus: increase the grid cells or K_Ic.');
+    // Mohr-Coulomb cohesion that gives the uniaxial compressive strength fc, and the
+    // plastic shear strain over which it softens so that the band dissipates Gc.
+    const sinf = Math.sin(p.phi * Math.PI / 180), cosf = Math.cos(p.phi * Math.PI / 180);
+    const c0 = p.fc * (1 - sinf) / (2 * cosf);
+    const slipEnd = p.fc > 0 ? 2 * p.Gc / (c0 * (1 - p.residual) * hb) : Infinity;
+    if (p.fc > 0 && !(c0 * (1 - p.residual) / slipEnd < mu)) {
+      throw new Error('Shear softening is too brittle for this grid: increase the grid cells or K_IIc.');
+    }
 
     const F64 = () => new Float64Array(n);
     const x = F64(), y = F64(), vx = F64(), vy = F64();
@@ -218,6 +251,7 @@ const MPM = (() => {
     const exx = F64(), eyy = F64(), gxy = F64();
     const sxx = F64(), syy = F64(), sxy = F64();
     const kappa = F64(), damage = F64();
+    const pxx = F64(), pyy = F64(), pxy = F64(), slip = F64();   // plastic strain and shear slip
     const notch = new Uint8Array(n), locked = new Uint8Array(n);
     const gm = new Float64Array(G * G), gx = new Float64Array(G * G), gy = new Float64Array(G * G);
 
@@ -249,7 +283,15 @@ const MPM = (() => {
     const opposite = measured ^ 1;
     const relative = Math.abs((bc[measured][axis] || 0) - (bc[opposite][axis] || 0));
 
+    // A drive that brings opposite edges together needs far more travel to fail the plate.
+    const compressive = top[1] - bottom[1] < 0 || right[0] - left[0] < 0;
+    const travelLimit = Math.max(150e-6,
+      compressive ? 3 * W * p.fc / p.E : 6 * W * p.ft / p.E);
+
     const warnings = [];
+    if (p.fc > 0 && p.fc < p.ft * (1 + sinf) / (1 - sinf)) {
+      warnings.push('The compressive strength is low for this tensile strength, so shear failure may come first.');
+    }
     if (p.grips && !drive) warnings.push('No edge is moving, so nothing loads the plate.');
     else if (p.grips && bc[measured][axis] === null) {
       warnings.push(`The ${p.measure.edge} edge is free in this direction, so its force is zero.`);
@@ -289,7 +331,7 @@ const MPM = (() => {
     const X0 = x.slice(), Y0 = y.slice();
 
     const rampTime = 10 * W / cp;
-    const state = { time: 0, steps: 0, opening: 0, travel: 0, stress: 0, peak: 0, newCracked: 0 };
+    const state = { time: 0, steps: 0, opening: 0, travel: 0, stress: 0, peak: 0, newCracked: 0, yielded: 0 };
 
     function step() {
       gm.fill(0); gx.fill(0); gy.fill(0);
@@ -363,8 +405,23 @@ const MPM = (() => {
         x[k] += dt * u; y[k] += dt * v;
         exx[k] += dt * c00[k]; eyy[k] += dt * c11[k]; gxy[k] += dt * (c01[k] + c10[k]);
 
-        const tr = exx[k] + eyy[k];
-        let s11 = lam * tr + 2 * mu * exx[k], s22 = lam * tr + 2 * mu * eyy[k], s12 = mu * gxy[k];
+        const ex = exx[k] - pxx[k], ey = eyy[k] - pyy[k], tr = ex + ey;
+        let s11 = lam * tr + 2 * mu * ex, s22 = lam * tr + 2 * mu * ey, s12 = mu * (gxy[k] - pxy[k]);
+        // Shear failure (Mohr-Coulomb, no dilation) where the material is in compression
+        // and has not already cracked in tension.
+        if (p.fc > 0 && !notch[k] && !locked[k] && damage[k] === 0 && s11 + s22 < 0) {
+          const mean = (s11 + s22) / 2, dev = (s11 - s22) / 2, radius = Math.hypot(dev, s12);
+          const c = c0 * Math.max(p.residual, 1 - slip[k] / slipEnd);
+          const limit = Math.max(0, c * cosf - mean * sinf);
+          if (radius > limit) {
+            const f = limit / radius;
+            pxx[k] += dev * (1 - f) / (2 * mu); pyy[k] -= dev * (1 - f) / (2 * mu);
+            pxy[k] += s12 * (1 - f) / mu;
+            if (slip[k] === 0) state.yielded++;
+            slip[k] += (radius - limit) / mu;
+            s11 = mean + dev * f; s22 = mean - dev * f; s12 *= f;
+          }
+        }
         if (!notch[k] && !locked[k]) {
           // Rankine criterion on the largest principal effective stress.
           const s1 = (s11 + s22) / 2 + Math.hypot((s11 - s22) / 2, s12);
@@ -399,17 +456,17 @@ const MPM = (() => {
 
     // The test is over when the plate has lost its load or the edges have moved far enough.
     function finished() {
-      return (state.peak > 0 && state.newCracked > 0 && Math.abs(state.stress) < 0.08 * state.peak) ||
-        state.travel > 150e-6;
+      return (state.peak > 0 && state.newCracked + state.yielded > 0 && Math.abs(state.stress) < 0.08 * state.peak) ||
+        state.travel > travelLimit;
     }
 
     return {
       p, n, h, dt, spacing, mass, segments, state, step, finished, edges, reactions, warnings, drive,
-      x, y, X0, Y0, vx, vy, exx, eyy, sxx, syy, sxy, damage, notch, locked
+      x, y, X0, Y0, vx, vy, exx, eyy, gxy, sxx, syy, sxy, damage, slip, notch, locked
     };
   }
 
-  return { create, defaults, presets, segmentDistance };
+  return { create, defaults, presets, energy, segmentDistance };
 })();
 </script>
 
@@ -422,22 +479,32 @@ const MPM = (() => {
   let sim, running = false, curve = [], hover = null, error = '', perFrame = 4;
 
   const units = {
-    length: v => v + ' % width', angle: v => v + '°', ft: v => v + ' MPa', gf: v => v + ' J/m²',
-    speed: v => (+v).toFixed(2) + ' m/s', mag: v => '× ' + v
+    length: v => v + ' % width', angle: v => v + '°', E: v => v + ' GPa', nu: v => (+v).toFixed(2),
+    ft: v => v + ' MPa', fc: v => v + ' MPa', k1: v => (+v).toFixed(2) + ' MPa√m', k2: v => (+v).toFixed(2) + ' MPa√m',
+    speed: v => (+v).toFixed(2) + ' m/s', mag: v => '× ' + v, range: v => '± ' + (+v).toFixed(2) + ' %'
+  };
+  const modeNotes = {
+    tension: 'Tension: cracks open in mode I, governed by tensile strength and K_Ic.',
+    fixedEnd: 'Tension: cracks open in mode I, governed by tensile strength and K_Ic.',
+    shear: 'Shear: cracks here mostly open in tension (K_Ic). K_IIc and compressive strength act only where compressed material fails in shear.',
+    mixed: 'Tension with shear: mostly K_Ic. K_IIc and compressive strength act only where compressed material fails in shear.',
+    compression: 'Compression: compressive strength and K_IIc govern shear failure; tensile cracks can still form (K_Ic).',
+    custom: 'Custom: all of these values can act. There is no combined mixed-mode law.'
   };
   const showUnits = () => {
     for (const id in units) $(id).parentElement.querySelector('output').textContent = units[id]($(id).value);
   };
   const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-  // Sequential ramp for damage, diverging ramp (blue, grey, red) for stress.
-  const ramps = {
-    damage: { light: ['#b9c6d3', '#f2b48c', '#eb6834', '#8f2f0c'], dark: ['#4b5a6b', '#a4653f', '#eb6834', '#ffd0b3'] },
-    syy:    { light: ['#1c5cab', '#86b6ef', '#d8d7d0', '#ee9a99', '#b02a2a'], dark: ['#86b6ef', '#2a6cbd', '#4a4a46', '#c24a4a', '#f5a9a8'] }
+  // Diverging ramp: blue for negative, grey for zero, red for positive.
+  const ramps = { light: ['#1c5cab', '#86b6ef', '#c9c8c0', '#ee9a99', '#b02a2a'], dark: ['#86b6ef', '#2a6cbd', '#55554f', '#c24a4a', '#f5a9a8'] };
+  const fields = {
+    eyy: 'Vertical strain (%), + stretched, − shortened', exx: 'Horizontal strain (%), + stretched, − shortened',
+    gxy: 'Shear strain (%)', syy: 'Vertical stress (MPa), + tension, − compression'
   };
   const hex = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16));
-  function palette(field) {
-    const stops = ramps[field][dark.matches ? 'dark' : 'light'].map(hex);
+  function palette() {
+    const stops = ramps[dark.matches ? 'dark' : 'light'].map(hex);
     return Array.from({ length: 64 }, (_, i) => {
       const t = i / 63 * (stops.length - 1), a = Math.min(Math.floor(t), stops.length - 2), f = t - a;
       return `rgb(${stops[a].map((c, j) => Math.round(c + f * (stops[a + 1][j] - c))).join(',')})`;
@@ -457,12 +524,15 @@ const MPM = (() => {
     const [g, w] = fit(plate);
     g.fillStyle = css('--surface');
     g.fillRect(0, 0, w, w);
-    const field = $('field').value, colours = palette(field), mag = +$('mag').value;
-    const lim = sim.p.ft;
+    const field = $('field').value, colours = palette(), mag = +$('mag').value;
+    const stress = field === 'syy';
+    const limit = stress ? sim.p.ft : $('range').value / 100;
+    const shown = stress ? limit / 1e6 : (+$('range').value).toFixed(2);
+    const unit = stress ? ' MPa' : ' %';
     $('ramp').style.background = `linear-gradient(90deg, ${colours[0]}, ${colours[21]}, ${colours[31]}, ${colours[42]}, ${colours[63]})`;
-    $('lo').textContent = field === 'damage' ? 'intact' : `−${lim / 1e6} MPa`;
-    $('hi').textContent = field === 'damage' ? 'cracked' : `+${lim / 1e6} MPa`;
-
+    $('lo').textContent = `−${shown}${unit}`;
+    $('hi').textContent = `+${shown}${unit}`;
+    $('quantity').textContent = fields[field];
     const margin = 0.07 * w, scale = (w - 2 * margin) / sim.p.width;
     const size = sim.spacing * scale + 0.8;
     // Each particle is drawn as a rectangle stretched with its own opening strain,
@@ -477,7 +547,7 @@ const MPM = (() => {
     const bins = colours.map(() => []), slot = [];
     for (let k = 0; k < sim.n; k++) {
       if (sim.notch[k]) { slot.push(k); continue; }
-      const t = field === 'damage' ? sim.damage[k] : 0.5 + 0.5 * sim.syy[k] / lim;
+      const t = 0.5 + 0.5 * sim[field][k] / limit;
       bins[Math.max(0, Math.min(63, Math.round(t * 63) || 0))].push(k);
     }
     for (let b = 0; b < 64; b++) {
@@ -584,6 +654,7 @@ const MPM = (() => {
     const { edge, component } = sim.p.measure;
     $('chartTitle').textContent =
       `${edge[0].toUpperCase() + edge.slice(1)} edge ${component} stress (MPa) against displacement (µm)`;
+    $('modeNote').textContent = modeNotes[chosen('preset')];
     drawPlate();
     drawChart();
   }
@@ -660,10 +731,13 @@ const MPM = (() => {
     try {
       sim = MPM.create({
         cells: +$('cells').value, layout: $('layout').value, length: $('length').value / 100,
-        angle: +$('angle').value, ft: $('ft').value * 1e6, Gf: +$('gf').value,
+        angle: +$('angle').value, E: $('E').value * 1e9, nu: +$('nu').value,
+        ft: $('ft').value * 1e6, fc: $('fc').value * 1e6, K1: $('k1').value * 1e6, K2: $('k2').value * 1e6,
         edges: readEdges(), measure: { edge: chosen('mEdge'), component: chosen('mComp') }
       });
       curve = [[0, 0]];
+      $('energies').textContent =
+        `Fracture energy: G_Ic = ${sim.p.Gf.toFixed(1)} J/m², G_IIc = ${sim.p.Gc.toFixed(0)} J/m². Friction angle ${sim.p.phi}°.`;
     } catch (e) {
       error = e.message;
     }
@@ -706,7 +780,7 @@ const MPM = (() => {
     save('load_curve.csv', url);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  for (const id of ['layout', 'length', 'angle', 'ft', 'gf', 'cells', 'mEdge', 'mComp']) $(id).oninput = reset;
+  for (const id of ['layout', 'length', 'angle', 'E', 'nu', 'ft', 'fc', 'k1', 'k2', 'cells', 'mEdge', 'mComp']) $(id).oninput = reset;
   for (const id of ['preset', 'speed']) {
     $(id).oninput = () => {
       // The shear preset is best read from the shear force.
@@ -723,7 +797,7 @@ const MPM = (() => {
       $(`${name}-${c}`).oninput = () => { choose('preset', 'custom'); reset(); };
     }
   }
-  for (const id of ['field', 'mag']) $(id).oninput = () => { showUnits(); draw(); };
+  for (const id of ['field', 'mag', 'range']) $(id).oninput = () => { showUnits(); draw(); };
   chart.onpointermove = chart.onpointerdown = e => { hover = e.offsetX; drawChart(); };
   chart.onpointerleave = () => { hover = null; drawChart(); };
   new ResizeObserver(() => draw()).observe(plate);

@@ -172,3 +172,47 @@ test('boundary conditions that cannot load the plate are reported', () => {
   assert.match(unloaded.warnings.join(), /free in this direction/);
   assert.throws(() => MPM.create({ cells: 20, edges: { top: { type: 'glued' } } }), /Unknown boundary type/);
 });
+
+test('toughness sets the fracture energy', () => {
+  const { p } = MPM.create({ cells: 50, E: 40e9, nu: 0.25, K1: 1.5e6, K2: 4e6 });
+  close(p.Gf, 1.5e6 ** 2 * (1 - 0.25 ** 2) / 40e9, 1e-12, 'G_Ic');
+  close(p.Gc, 4e6 ** 2 * (1 - 0.25 ** 2) / 40e9, 1e-12, 'G_IIc');
+});
+
+test('other elastic moduli give the matching plane-strain stiffness', () => {
+  const { sim, mean } = elastic({ E: 60e9, nu: 0.35, ft: 120e6, fc: 0 });
+  close(mean.syy, sim.p.E / (1 - sim.p.nu ** 2) * mean.eyy, 0.02, 'stress');
+});
+
+// Compress a plate until well past its strength.
+function crush(options) {
+  const sim = MPM.create({ cells: 40, layout: 'none', edges: MPM.presets.compression(0.2), ...options });
+  while (sim.state.travel < 1.8 * sim.p.fc / sim.p.E * sim.p.width && sim.state.steps < 60000) sim.step();
+  return sim;
+}
+
+test('an intact plate fails at the compressive strength', () => {
+  for (const fc of [50e6, 100e6]) close(crush({ fc }).state.peak, fc, 0.03, 'peak');
+});
+
+test('under lateral restraint, shear failure starts at the Mohr-Coulomb stress', () => {
+  const edges = MPM.presets.compression(0.2);
+  edges.left = edges.right = { type: 'roller' };
+  const sim = MPM.create({ cells: 40, layout: 'none', fc: 30e6, nu: 0.1, edges });
+  while (sim.state.yielded === 0 && sim.state.steps < 60000) sim.step();
+  const k = (1 + Math.sin(35 * Math.PI / 180)) / (1 - Math.sin(35 * Math.PI / 180));
+  close(sim.state.stress, 30e6 / (1 - k * 0.1 / 0.9), 0.03, 'first yield');
+});
+
+test('a notch and a lower K_IIc both weaken the plate in compression', () => {
+  const intact = crush({ fc: 50e6 }).state.peak;
+  const notched = crush({ fc: 50e6, layout: 'center', angle: 45, length: 0.4 }).state.peak;
+  const tough = crush({ fc: 50e6, layout: 'center', angle: 45, length: 0.4, K2: 6e6 }).state.peak;
+  assert.ok(notched < 0.9 * intact, `notched ${notched}, intact ${intact}`);
+  assert.ok(notched < tough, `K_IIc 3: ${notched}, K_IIc 6: ${tough}`);
+});
+
+test('compressive strength does not change the default tension result', () => {
+  const [a, b] = [50e6, 0].map(fc => run({ cells: 50, fc }).sim.state.peak);
+  close(a, b, 1e-9, 'peak');
+});
