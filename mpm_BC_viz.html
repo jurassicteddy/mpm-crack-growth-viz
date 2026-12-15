@@ -79,6 +79,11 @@ h3 { font-size: 0.95rem; margin: 14px 0 6px; padding-top: 10px; border-top: 1px 
   #plate { width: min(100%, max(280px, calc(100vh - 420px))); margin: 0 auto; }
 }
 .caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin-top: 2px; font-size: 0.82rem; color: var(--ink2); }
+progress { width: 100%; height: 8px; accent-color: var(--accent); }
+#sweepChart { height: 190px; margin-top: 6px; }
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; margin-top: 8px; }
+.thumbs figure { margin: 0; font-size: 0.75rem; color: var(--ink2); text-align: center; }
+.thumbs canvas { aspect-ratio: 1; border: 1px solid var(--line); border-radius: 4px; }
 footer { margin-top: 16px; font-size: 0.82rem; color: var(--ink2); }
 a { color: var(--accent); }
 </style>
@@ -131,7 +136,8 @@ a { color: var(--accent); }
           <option value="double">Two offset edge notches</option>
         </select></label>
         <label>Notch length <input type="range" id="length" min="10" max="50" step="5" value="30"><output></output></label>
-        <label>Notch angle <input type="range" id="angle" min="-45" max="45" step="5" value="0"><output></output></label>
+        <label>Crack angle <input type="range" id="angle" min="0" max="90" step="5" value="90"><output></output></label>
+        <p class="hint" id="angleNote"></p>
         <label>Grid cells per side <select id="cells">
           <option value="50">50 (fast)</option>
           <option value="70" selected>70</option>
@@ -164,6 +170,18 @@ a { color: var(--accent); }
         <fieldset class="choices" id="mEdge"></fieldset>
         <fieldset class="choices" id="mComp"></fieldset>
       </div>
+      <div class="card" id="sweepCard">
+        <h2>Crack angle sweep</h2>
+        <p class="hint">Runs the current set-up at several crack angles, measured from the vertical loading axis, and compares each peak edge stress with the intact plate. It uses at most 50 grid cells.</p>
+        <div class="row">
+          <button id="sweep" class="primary">Sweep crack angle</button>
+          <button id="sweepStop" disabled>Cancel</button>
+        </div>
+        <progress id="sweepBar" max="1" value="0"></progress>
+        <p class="hint" id="sweepNote" role="status"></p>
+        <canvas id="sweepChart" aria-label="Peak edge stress against crack angle"></canvas>
+        <div class="thumbs" id="thumbs"></div>
+      </div>
     </section>
   </div>
   <footer>
@@ -171,7 +189,7 @@ a { color: var(--accent); }
     Method: Sulsky et al. (1994) <a href="https://doi.org/10.1016/0045-7825(94)90112-0">doi:10.1016/0045-7825(94)90112-0</a>;
     Hu et al. (2018) <a href="https://doi.org/10.1145/3197517.3201293">doi:10.1145/3197517.3201293</a>;
     Bažant &amp; Oh (1983) <a href="https://doi.org/10.1007/BF02486267">doi:10.1007/BF02486267</a>;
-    Irwin (1957) <a href="https://doi.org/10.1115/1.4011547">doi:10.1115/1.4011547</a>. MIT licence.
+    Irwin (1957) <a href="https://doi.org/10.1115/1.4011547">doi:10.1115/1.4011547</a>. MIT licence. Version 2.0.0-dev.
   </footer>
 </main>
 
@@ -197,7 +215,7 @@ const MPM = (() => {
     measure: { edge: 'top', component: 'normal' },  // which reaction the load curve shows
     layout: 'edge',       // 'edge' | 'center' | 'double' | 'none'
     length: 0.3,          // notch length / width
-    angle: 0,             // notch angle from horizontal [deg]
+    angle: 0,             // notch angle from horizontal [deg]; the page works from the vertical (loading) axis, see horizontalAngle
     damping: 2e4,         // grid velocity damping [1/s]
     grips: true,          // false: all edges free (used by the momentum test)
     bandFactor: 3.0       // crack band width / cell size (calibrated, see README)
@@ -524,7 +542,42 @@ const MPM = (() => {
     return { frames, limit, capture, afterStep: () => { if (sim.state.steps % interval === 0) capture(); } };
   }
 
-  return { create, recorder, defaults, presets, energy, segmentDistance };
+  // The page measures the crack angle from the vertical (the loading axis): 0 is a crack along the
+  // load, 90 a crack across it. The solver measures it from the horizontal.
+  const horizontalAngle = fromVertical => 90 - fromVertical;
+
+  // Runs the same set-up for several crack angles, one after the other, plus an intact plate for
+  // reference. advance(ms) works for about that long and returns true when everything is done, so
+  // a page can interleave it with drawing. Nothing here touches the page.
+  function sweep(base, anglesFromVertical) {
+    const jobs = [{ angle: null, p: { ...base, layout: 'none' } },
+      ...anglesFromVertical.map(a => ({ angle: a, p: { ...base, angle: horizontalAngle(a) } }))];
+    const results = [];
+    let sim = null;
+    function advance(ms) {
+      const end = Date.now() + ms;
+      while (results.length < jobs.length) {
+        const job = jobs[results.length];
+        if (!sim) sim = create(job.p);
+        for (let n = 1; !sim.finished(); n++) {
+          sim.step();
+          if (n % 25 === 0 && Date.now() > end) return false;
+        }
+        const damage = new Uint8Array(sim.n);
+        for (let k = 0; k < sim.n; k++) damage[k] = Math.round(255 * sim.damage[k]);
+        results.push({
+          angle: job.angle, peak: sim.state.peak, steps: sim.state.steps,
+          snapshot: { width: sim.p.width, spacing: sim.spacing, n: sim.n, X0: sim.X0, Y0: sim.Y0, notch: sim.notch, damage }
+        });
+        sim = null;
+        if (Date.now() > end) break;
+      }
+      return results.length >= jobs.length;
+    }
+    return { advance, results, total: jobs.length };
+  }
+
+  return { create, recorder, defaults, presets, energy, segmentDistance, horizontalAngle, sweep };
 })();
 </script>
 
@@ -878,18 +931,30 @@ const MPM = (() => {
       [name, { type: chosen(name + '-type'), vx: speed(name + '-vx'), vy: speed(name + '-vy') }]));
   }
 
+  function formParams() {
+    return {
+      cells: +$('cells').value, layout: $('layout').value, length: $('length').value / 100,
+      angle: MPM.horizontalAngle(+$('angle').value), E: $('E').value * 1e9, nu: +$('nu').value,
+      ft: $('ft').value * 1e6, fc: $('fc').value * 1e6, K1: $('k1').value * 1e6, K2: $('k2').value * 1e6,
+      edges: readEdges(), measure: { edge: chosen('mEdge'), component: chosen('mComp') }
+    };
+  }
+
+  // An edge notch cannot run along the edge it starts from, so it is limited to 30°-90°.
+  function limitAngle() {
+    const centre = $('layout').value === 'center';
+    $('angle').min = centre ? 0 : 30;
+    $('angleNote').textContent = '0° is along the loading direction (vertical), 90° is across it.' +
+      (centre ? '' : ' Edge notches: 30°–90°.');
+  }
+
   function reset() {
     running = false;
     error = '';
     showUnits();
     enableSpeeds();
     try {
-      sim = MPM.create({
-        cells: +$('cells').value, layout: $('layout').value, length: $('length').value / 100,
-        angle: +$('angle').value, E: $('E').value * 1e9, nu: +$('nu').value,
-        ft: $('ft').value * 1e6, fc: $('fc').value * 1e6, K1: $('k1').value * 1e6, K2: $('k2').value * 1e6,
-        edges: readEdges(), measure: { edge: chosen('mEdge'), component: chosen('mComp') }
-      });
+      sim = MPM.create(formParams());
       curve = [[0, 0]];
       // A tracked point keeps its number only while the particle layout is the same.
       const key = `${sim.p.cells}`;
@@ -994,6 +1059,7 @@ const MPM = (() => {
     save('load_curve.csv', url);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  $('layout').addEventListener('input', limitAngle);
   for (const id of ['layout', 'length', 'angle', 'E', 'nu', 'ft', 'fc', 'k1', 'k2', 'cells', 'mEdge', 'mComp']) $(id).oninput = reset;
   for (const id of ['preset', 'speed']) {
     $(id).oninput = () => {
@@ -1016,6 +1082,113 @@ const MPM = (() => {
   chart.onpointerleave = () => { hover = null; drawChart(); };
   new ResizeObserver(() => draw()).observe(plate);
   dark.addEventListener('change', draw);
+
+  // ---- Crack angle sweep ----
+  let sweepJob = null, sweepShown = 0, sweepState = null;
+
+  function drawThumb(canvas, shot) {
+    const [g, w, ht] = fit(canvas);
+    const scale = w / shot.width, size = Math.ceil(shot.spacing * scale) + 0.5;
+    g.clearRect(0, 0, w, ht);
+    for (let k = 0; k < shot.n; k++) {
+      const d = shot.damage[k] / 255;
+      g.fillStyle = shot.notch[k] ? css('--ink') : d > 0.5 ? '#d9534f' : css('--grid');
+      g.fillRect(shot.X0[k] * scale - size / 2, ht - shot.Y0[k] * scale - size / 2, size, size);
+    }
+  }
+
+  function drawSweep(rebuild) {
+    const results = sweepState ? sweepState.results : [];
+    const chartCanvas = $('sweepChart');
+    const [g, w, ht] = fit(chartCanvas);
+    g.clearRect(0, 0, w, ht);
+    const points = results.filter(r => r.angle !== null), intact = results.find(r => r.angle === null);
+    if (sweepState && sweepState.angles.length) {
+      const L = 34, R = 8, T = 14, B = 22;
+      const a0 = sweepState.angles[0], a1 = sweepState.angles[sweepState.angles.length - 1];
+      const peaks = results.map(r => r.peak / 1e6);
+      const ymax = niceMax(Math.max(1, ...peaks) * 1.05);
+      const X = a => L + (a - a0) / (a1 - a0) * (w - L - R), Y = v => ht - B - v / ymax * (ht - T - B);
+      g.font = '11px system-ui, sans-serif'; g.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        g.strokeStyle = css('--grid'); g.beginPath(); g.moveTo(L, Y(ymax * i / 4)); g.lineTo(w - R, Y(ymax * i / 4)); g.stroke();
+        g.fillStyle = css('--ink2'); g.textAlign = 'right'; g.fillText(+(ymax * i / 4).toFixed(2), L - 5, Y(ymax * i / 4) + 4);
+      }
+      for (const a of sweepState.angles) {
+        g.fillStyle = css('--ink2'); g.textAlign = 'center'; g.fillText(a + '°', X(a), ht - 6);
+      }
+      if (intact) {
+        g.setLineDash([5, 4]); g.strokeStyle = css('--ink2'); g.beginPath();
+        g.moveTo(L, Y(intact.peak / 1e6)); g.lineTo(w - R, Y(intact.peak / 1e6)); g.stroke(); g.setLineDash([]);
+        g.fillStyle = css('--ink2'); g.textAlign = 'right';
+        g.fillText(`intact plate ${(intact.peak / 1e6).toFixed(2)} MPa`, w - R, Y(intact.peak / 1e6) - 4);
+      }
+      g.strokeStyle = css('--accent'); g.lineWidth = 2; g.lineJoin = 'round'; g.beginPath();
+      points.forEach((r, i) => i ? g.lineTo(X(r.angle), Y(r.peak / 1e6)) : g.moveTo(X(r.angle), Y(r.peak / 1e6)));
+      g.stroke();
+      g.fillStyle = css('--accent');
+      for (const r of points) { g.beginPath(); g.arc(X(r.angle), Y(r.peak / 1e6), 4, 0, 7); g.fill(); }
+    }
+    if (rebuild || sweepShown !== results.length) {
+      $('thumbs').replaceChildren();
+      for (const r of points) {
+        const fig = document.createElement('figure'), c = document.createElement('canvas'), cap = document.createElement('figcaption');
+        cap.textContent = `${r.angle}° · ${(r.peak / 1e6).toFixed(2)} MPa`;
+        fig.append(c, cap); $('thumbs').append(fig);
+        drawThumb(c, r.snapshot);
+      }
+      sweepShown = results.length;
+    } else {
+      [...$('thumbs').querySelectorAll('canvas')].forEach((c, i) => drawThumb(c, points[i].snapshot));
+    }
+  }
+
+  function sweepFrame() {
+    if (!sweepJob) return;
+    const { run } = sweepJob;
+    const finished = run.advance(25);
+    $('sweepBar').value = run.results.length / run.total;
+    drawSweep(false);
+    if (finished) {
+      sweepJob = null;
+      $('sweep').disabled = false; $('sweepStop').disabled = true;
+      $('sweepNote').textContent = `Done: ${run.total - 1} angles. ${sweepState.label}`;
+      return;
+    }
+    $('sweepNote').textContent = `Run ${run.results.length + 1} of ${run.total} (the first is the intact plate)…`;
+    requestAnimationFrame(sweepFrame);
+  }
+
+  $('sweep').onclick = () => {
+    if (sweepJob) return;
+    if (running) { running = false; history.capture(); draw(); }
+    let base;
+    try { base = { ...formParams(), cells: Math.min(50, +$('cells').value) }; } catch (e) { $('sweepNote').textContent = e.message; return; }
+    if (chosen('preset') === 'compression' &&
+        !confirm('Compression sweeps are slow (several minutes). Start anyway?')) return;
+    const angles = [];
+    for (let a = $('layout').value === 'center' ? 0 : 30; a <= 90; a += 15) angles.push(a);
+    const run = MPM.sweep(base, angles);
+    sweepJob = { run };
+    sweepState = {
+      results: run.results, angles,
+      label: `${$('layout').selectedOptions[0].text}, length ${$('length').value} % of the width, ${base.cells} cells.`
+    };
+    $('sweep').disabled = true; $('sweepStop').disabled = false;
+    drawSweep(true);
+    requestAnimationFrame(sweepFrame);
+  };
+  $('sweepStop').onclick = () => {
+    if (!sweepJob) return;
+    const n = sweepJob.run.results.length;
+    sweepJob = null;
+    $('sweep').disabled = false; $('sweepStop').disabled = true;
+    $('sweepNote').textContent = `Cancelled after ${n} of ${sweepState.angles.length + 1} runs.`;
+  };
+  new ResizeObserver(() => drawSweep(false)).observe($('sweepChart'));
+  dark.addEventListener('change', () => drawSweep(false));
+
+  limitAngle();
   applyPreset();
   reset();
 })();

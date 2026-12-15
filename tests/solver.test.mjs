@@ -232,3 +232,68 @@ test('the recorder keeps the start, the end and a bounded number of frames', () 
   assert.equal(last.steps, sim.state.steps);
   for (let k = 0; k < sim.n; k += 37) close(last.uy[k] || 1, (sim.y[k] - sim.Y0[k]) || 1, 1e-6, 'displacement');
 });
+
+// ---- Crack angle (measured from the vertical loading axis) and the angle sweep ----
+
+test('crack angle from the vertical: 0 is vertical, 90 horizontal, length is kept', () => {
+  assert.equal(MPM.horizontalAngle(90), 0);
+  assert.equal(MPM.horizontalAngle(0), 90);
+  for (const [fromVertical, dx, dy] of [[0, 0, 1], [90, 1, 0], [45, Math.SQRT1_2, Math.SQRT1_2]]) {
+    const sim = MPM.create({ cells: 20, layout: 'center', length: 0.4, angle: MPM.horizontalAngle(fromVertical) });
+    const [x1, y1, x2, y2] = sim.segments[0], W = sim.p.width;
+    assert.ok(Math.abs(Math.hypot(x2 - x1, y2 - y1) - 0.4 * W) < 1e-9, `length at ${fromVertical}°`);
+    assert.ok(Math.abs(Math.abs(x2 - x1) / (0.4 * W) - dx) < 1e-9, `x extent at ${fromVertical}°`);
+    assert.ok(Math.abs(Math.abs(y2 - y1) / (0.4 * W) - dy) < 1e-9, `y extent at ${fromVertical}°`);
+    assert.ok(Math.abs((x1 + x2) / 2 - W / 2) < 1e-9 && Math.abs((y1 + y2) / 2 - W / 2) < 1e-9, 'stays centred');
+  }
+});
+
+function peakOf(options) {
+  const sim = MPM.create({ cells: 30, ...options });
+  while (!sim.finished()) sim.step();
+  return sim.state.peak;
+}
+
+test('a crack across the load is much weaker than one along it, which is close to the intact plate', () => {
+  const intact = peakOf({ layout: 'none' });
+  const along = peakOf({ layout: 'center', length: 0.3, angle: MPM.horizontalAngle(0) });
+  const across = peakOf({ layout: 'center', length: 0.3, angle: MPM.horizontalAngle(90) });
+  assert.ok(across < 0.8 * intact, `across ${across} vs intact ${intact}`);
+  assert.ok(along > 0.85 * intact, `along ${along} vs intact ${intact}`);
+  assert.ok(along > 1.3 * across, `along ${along} vs across ${across}`);
+});
+
+test('sweep: runs in small time slices and matches single runs exactly', () => {
+  const base = { cells: 30, layout: 'center', length: 0.3 };
+  const job = MPM.sweep(base, [0, 90]);
+  assert.equal(job.total, 3);
+  let calls = 0;
+  while (!job.advance(5)) { calls++; assert.ok(calls < 100000, 'sweep did not finish'); }
+  assert.ok(calls > 1, 'a short budget should need several calls');
+  assert.deepEqual(job.results.map(r => r.angle), [null, 0, 90]);
+  assert.equal(job.results[0].peak, peakOf({ layout: 'none' }));
+  assert.equal(job.results[1].peak, peakOf({ ...base, angle: 90 }));
+  assert.equal(job.results[2].peak, peakOf({ ...base, angle: 0 }));
+  const shot = job.results[2].snapshot;
+  assert.equal(shot.damage.length, shot.n);
+  let grown = 0;
+  for (let k = 0; k < shot.n; k++) if (shot.damage[k] > 128 && !shot.notch[k]) grown++;
+  assert.ok(grown > 20, 'damage beyond the notch is recorded');
+  assert.ok(job.advance(5), 'advancing a finished sweep stays finished');
+  assert.equal(job.results.length, 3);
+});
+
+test('sweep: a notch drawn at the requested angle is recorded in the snapshot', () => {
+  const job = MPM.sweep({ cells: 30, layout: 'center', length: 0.4 }, [0, 90]);
+  while (!job.advance(50));
+  const count = r => r.snapshot.notch.reduce((s, v) => s + v, 0);
+  const [, along, across] = job.results;
+  assert.ok(count(along) > 0 && count(across) > 0);
+  const spread = (r, axis) => {
+    let lo = Infinity, hi = -Infinity;
+    for (let k = 0; k < r.snapshot.n; k++) if (r.snapshot.notch[k]) { const v = r.snapshot[axis][k]; lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    return hi - lo;
+  };
+  assert.ok(spread(along, 'Y0') > 5 * spread(along, 'X0'), '0° notch is vertical');
+  assert.ok(spread(across, 'X0') > 5 * spread(across, 'Y0'), '90° notch is horizontal');
+});
