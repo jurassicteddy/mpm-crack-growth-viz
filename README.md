@@ -235,6 +235,10 @@ The page has **no runtime dependencies** and no code is copied from another proj
    plate. *Journal of Applied Mechanics* 24(3), 361–364.
    [doi:10.1115/1.4011547](https://doi.org/10.1115/1.4011547)
 
+## Author
+
+[jurassicteddy](https://github.com/jurassicteddy), co-authored with Claude (Anthropic).
+
 ## License
 
 [MIT](LICENSE)

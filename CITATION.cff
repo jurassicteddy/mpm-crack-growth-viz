@@ -5,7 +5,7 @@ type: software
 license: MIT
 version: 0.1.0
 authors:
-  - name: "crack-growth-viz authors"
+  - name: "jurassicteddy"
 references:
   - type: article
     title: "A particle method for history-dependent materials"
