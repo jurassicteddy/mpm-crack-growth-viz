@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Crack growth with the material point method"
+type: software
+license: MIT
+version: 0.1.0
+authors:
+  - name: "crack-growth-viz authors"
+references:
+  - type: article
+    title: "A particle method for history-dependent materials"
+    authors:
+      - {family-names: Sulsky, given-names: D.}
+      - {family-names: Chen, given-names: Z.}
+      - {family-names: Schreyer, given-names: H. L.}
+    doi: 10.1016/0045-7825(94)90112-0
+  - type: article
+    title: "A moving least squares material point method with displacement discontinuity and two-way rigid body coupling"
+    authors:
+      - {family-names: Hu, given-names: Yuanming}
+      - {family-names: Fang, given-names: Yu}
+      - {family-names: Ge, given-names: Ziheng}
+      - {family-names: Qu, given-names: Ziyin}
+      - {family-names: Zhu, given-names: Yixin}
+      - {family-names: Pradhana, given-names: Andre}
+      - {family-names: Jiang, given-names: Chenfanfu}
+    doi: 10.1145/3197517.3201293
+  - type: article
+    title: "Crack band theory for fracture of concrete"
+    authors:
+      - {family-names: "Bažant", given-names: "Zdeněk P."}
+      - {family-names: Oh, given-names: B. H.}
+    doi: 10.1007/BF02486267

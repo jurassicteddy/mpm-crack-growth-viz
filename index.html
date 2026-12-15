@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crack growth with MPM</title>
+<style>
+:root {
+  --page: #f4f4f1; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --line: #dddcd6;
+  --accent: #2a78d6; --accent-ink: #ffffff; --grid: #e7e6e1;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #121211; --surface: #1a1a19; --ink: #ffffff; --ink2: #c3c2b7; --line: #383835;
+    --accent: #3987e5; --accent-ink: #ffffff; --grid: #2c2c2a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 16px; background: var(--page); color: var(--ink);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1080px; margin: 0 auto; }
+h1 { font-size: 1.35rem; margin: 0 0 4px; }
+p.sub { margin: 0 0 14px; color: var(--ink2); }
+.layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 800px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.card + .card { margin-top: 16px; }
+canvas { display: block; width: 100%; }
+#plate { aspect-ratio: 1 / 1; touch-action: manipulation; }
+#chart { height: 220px; touch-action: none; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+button { font: inherit; padding: 8px 14px; min-height: 40px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); min-width: 96px; }
+label { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr) 5.5rem; gap: 8px; align-items: center;
+  margin: 6px 0; font-size: 0.9rem; }
+label select { grid-column: 2 / 4; }
+label output { text-align: right; color: var(--ink2); font-variant-numeric: tabular-nums; }
+select, input[type=range] { width: 100%; font: inherit; accent-color: var(--accent); }
+select { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
+.legend { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.82rem; color: var(--ink2); }
+.legend i { flex: 1; height: 10px; border-radius: 4px; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 8px; }
+.stats div { font-size: 0.78rem; color: var(--ink2); }
+.stats b { display: block; font-size: 1.15rem; color: var(--ink); font-weight: 600; }
+h2 { font-size: 0.95rem; margin: 0 0 8px; }
+#status { min-height: 1.45em; margin: 8px 0 0; font-size: 0.85rem; color: var(--ink2); }
+footer { margin-top: 16px; font-size: 0.82rem; color: var(--ink2); }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Crack growth with the material point method</h1>
+  <p class="sub">A notched 100 mm square plate is pulled apart, top and bottom. The crack path is not prescribed: it follows from the stress field. Runs entirely in your browser.</p>
+  <div class="layout">
+    <section>
+      <div class="card">
+        <canvas id="plate" aria-label="Deformed plate coloured by the selected field"></canvas>
+        <div class="legend"><span id="lo">intact</span><i id="ramp"></i><span id="hi">cracked</span></div>
+        <p id="status" role="status"></p>
+      </div>
+    </section>
+    <section>
+      <div class="card">
+        <div class="row">
+          <button id="run" class="primary">Run</button>
+          <button id="reset">Reset</button>
+          <button id="png">Save image</button>
+          <button id="csv">Save curve (CSV)</button>
+        </div>
+        <label>Notch layout <select id="layout">
+          <option value="edge">Single edge notch</option>
+          <option value="center">Central crack</option>
+          <option value="double">Two offset edge notches</option>
+        </select></label>
+        <label>Notch length <input type="range" id="length" min="10" max="50" step="5" value="30"><output></output></label>
+        <label>Notch angle <input type="range" id="angle" min="-45" max="45" step="5" value="0"><output></output></label>
+        <label>Tensile strength <input type="range" id="ft" min="3" max="10" step="0.5" value="5"><output></output></label>
+        <label>Fracture energy <input type="range" id="gf" min="20" max="150" step="10" value="50"><output></output></label>
+        <label>Loading speed <input type="range" id="speed" min="0.02" max="0.3" step="0.02" value="0.06"><output></output></label>
+        <label>Grid cells per side <select id="cells">
+          <option value="50">50 (fast)</option>
+          <option value="70" selected>70</option>
+          <option value="100">100 (slow)</option>
+        </select></label>
+        <label>Colour by <select id="field">
+          <option value="damage">Damage</option>
+          <option value="syy">Vertical stress</option>
+        </select></label>
+        <label>Deformation shown <input type="range" id="mag" min="1" max="200" step="1" value="40"><output></output></label>
+      </div>
+      <div class="card">
+        <div class="stats">
+          <div>Nominal stress<b id="sStress">0.00 MPa</b></div>
+          <div>Peak<b id="sPeak">0.00 MPa</b></div>
+          <div>Opening<b id="sDisp">0.0 µm</b></div>
+        </div>
+        <h2>Nominal stress (MPa) against grip opening (µm)</h2>
+        <canvas id="chart" aria-label="Load against opening curve"></canvas>
+      </div>
+    </section>
+  </div>
+  <footer>
+    Teaching model: 2D plane strain, small strain, smeared (damage) crack. The crack path depends somewhat on the grid, so do not use it for design.
+    Method: Sulsky et al. (1994) <a href="https://doi.org/10.1016/0045-7825(94)90112-0">doi:10.1016/0045-7825(94)90112-0</a>;
+    Hu et al. (2018) <a href="https://doi.org/10.1145/3197517.3201293">doi:10.1145/3197517.3201293</a>;
+    Bažant &amp; Oh (1983) <a href="https://doi.org/10.1007/BF02486267">doi:10.1007/BF02486267</a>. MIT licence.
+  </footer>
+</main>
+
+<!-- Solver: no DOM access, so that tests/solver.test.mjs can run it in Node. -->
+<script id="solver">
+'use strict';
+const MPM = (() => {
+  const defaults = {
+    cells: 70,            // grid cells across the plate
+    width: 0.1,           // plate side [m]
+    E: 20e9, nu: 0.2,     // elasticity [Pa], [-]
+    rho: 2500,            // density [kg/m^3]
+    ft: 5e6,              // tensile strength [Pa]
+    Gf: 50,               // fracture energy [J/m^2]
+    speed: 0.06,          // relative grip speed [m/s]
+    layout: 'edge',       // 'edge' | 'center' | 'double' | 'none'
+    length: 0.3,          // notch length / width
+    angle: 0,             // notch angle from horizontal [deg]
+    damping: 2e4,         // grid velocity damping [1/s]
+    grips: true,          // false: free body (used by the momentum test)
+    bandFactor: 3.0       // crack band width / cell size (calibrated, see README)
+  };
+
+  function notchSegments(p) {
+    const W = p.width, L = p.length * W, a = p.angle * Math.PI / 180;
+    const c = Math.cos(a), s = Math.sin(a);
+    if (p.layout === 'edge') return [[0, W / 2, L * c, W / 2 + L * s]];
+    if (p.layout === 'center') return [[W / 2 - L * c / 2, W / 2 - L * s / 2, W / 2 + L * c / 2, W / 2 + L * s / 2]];
+    if (p.layout === 'double') return [
+      [0, 0.4 * W, L * c, 0.4 * W + L * s],
+      [W, 0.6 * W, W - L * c, 0.6 * W - L * s]];
+    return [];
+  }
+
+  function segmentDistance(x, y, [x1, y1, x2, y2]) {
+    const dx = x2 - x1, dy = y2 - y1;
+    const t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(x - x1 - t * dx, y - y1 - t * dy);
+  }
+
+  function create(options = {}) {
+    const p = Object.assign({}, defaults, options);
+    const W = p.width, N = p.cells, h = W / N;
+    const PAD = 4;                       // empty cells around the plate
+    const G = N + 2 * PAD + 1;           // grid nodes per direction
+    const side = 2 * N;                  // particles per direction (2 x 2 per cell)
+    const n = side * side, spacing = h / 2;
+    const vol = spacing * spacing, mass = p.rho * vol;   // unit thickness
+    const mu = p.E / (2 * (1 + p.nu));
+    const lam = p.E * p.nu / ((1 + p.nu) * (1 - 2 * p.nu));
+    const bulk = lam + 2 * mu / 3;
+    const cp = Math.sqrt((lam + 2 * mu) / p.rho);
+    const dt = 0.35 * h / cp;
+    const eps0 = p.ft / p.E;
+    const hb = p.bandFactor * h;
+    const soft = p.Gf / (p.ft * hb) - eps0 / 2;          // exponential softening strain
+    if (!(soft > 0)) throw new Error('Cell too large for this strength and fracture energy: increase the grid cells or the fracture energy.');
+
+    const F64 = () => new Float64Array(n);
+    const x = F64(), y = F64(), vx = F64(), vy = F64();
+    const c00 = F64(), c01 = F64(), c10 = F64(), c11 = F64();
+    const exx = F64(), eyy = F64(), gxy = F64();
+    const sxx = F64(), syy = F64(), sxy = F64();
+    const kappa = F64(), damage = F64();
+    const notch = new Uint8Array(n), locked = new Uint8Array(n);
+    const gm = new Float64Array(G * G), gx = new Float64Array(G * G), gy = new Float64Array(G * G);
+
+    const segments = notchSegments(p);
+    for (let i = 0, k = 0; i < side; i++) {
+      for (let j = 0; j < side; j++, k++) {
+        x[k] = (i + 0.5) * spacing;
+        y[k] = (j + 0.5) * spacing;
+        // No damage next to the grips, so that the plate does not tear off them.
+        if (p.grips && (y[k] < 3 * h || y[k] > W - 3 * h)) locked[k] = 1;
+        for (const s of segments) {
+          if (segmentDistance(x[k], y[k], s) <= 0.5 * h) { notch[k] = 1; damage[k] = 1; }
+        }
+      }
+    }
+    const X0 = x.slice(), Y0 = y.slice();
+
+    const rampTime = 10 * W / cp;
+    const state = { time: 0, steps: 0, opening: 0, stress: 0, peak: 0, newCracked: 0 };
+
+    function step() {
+      gm.fill(0); gx.fill(0); gy.fill(0);
+      const inv = 1 / h, D = 4 * inv * inv;
+
+      // Particle to grid (MLS-MPM with quadratic B-splines).
+      for (let k = 0; k < n; k++) {
+        const px = x[k] * inv + PAD, py = y[k] * inv + PAD;
+        const bi = Math.floor(px - 0.5), bj = Math.floor(py - 0.5);
+        if (!(bi >= 0 && bj >= 0 && bi + 2 < G && bj + 2 < G)) continue;
+        const fx = px - bi, fy = py - bj;
+        const wx0 = 0.5 * (1.5 - fx) ** 2, wx1 = 0.75 - (fx - 1) ** 2, wx2 = 0.5 * (fx - 0.5) ** 2;
+        const wy0 = 0.5 * (1.5 - fy) ** 2, wy1 = 0.75 - (fy - 1) ** 2, wy2 = 0.5 * (fy - 0.5) ** 2;
+        const q = -dt * vol * D;
+        const a00 = q * sxx[k] + mass * c00[k], a01 = q * sxy[k] + mass * c01[k];
+        const a10 = q * sxy[k] + mass * c10[k], a11 = q * syy[k] + mass * c11[k];
+        const mvx = mass * vx[k], mvy = mass * vy[k];
+        for (let i = 0; i < 3; i++) {
+          const wx = i === 0 ? wx0 : i === 1 ? wx1 : wx2, dx = (i - fx) * h;
+          let node = (bi + i) * G + bj;
+          for (let j = 0; j < 3; j++, node++) {
+            const w = wx * (j === 0 ? wy0 : j === 1 ? wy1 : wy2), dy = (j - fy) * h;
+            gm[node] += w * mass;
+            gx[node] += w * (mvx + a00 * dx + a01 * dy);
+            gy[node] += w * (mvy + a10 * dx + a11 * dy);
+          }
+        }
+      }
+
+      // Grid update and grip velocities.
+      const V = p.speed * Math.min(1, state.time / rampTime);
+      const keep = Math.max(0, 1 - p.damping * dt);
+      const jBottom = PAD + 1, jTop = PAD + N - 1;
+      let reactionTop = 0, reactionBottom = 0;
+      for (let i = 0; i < G; i++) {
+        for (let j = 0; j < G; j++) {
+          const node = i * G + j, m = gm[node];
+          if (m <= 0) continue;
+          gx[node] = gx[node] / m * keep;
+          gy[node] = gy[node] / m * keep;
+          if (p.grips && j >= jTop) {
+            reactionTop += m * (V / 2 - gy[node]) / dt;
+            gy[node] = V / 2;
+          } else if (p.grips && j <= jBottom) {
+            reactionBottom += m * (-V / 2 - gy[node]) / dt;
+            gy[node] = -V / 2;
+          }
+        }
+      }
+
+      // Grid to particle, then strain, damage and stress.
+      for (let k = 0; k < n; k++) {
+        const px = x[k] * inv + PAD, py = y[k] * inv + PAD;
+        const bi = Math.floor(px - 0.5), bj = Math.floor(py - 0.5);
+        if (!(bi >= 0 && bj >= 0 && bi + 2 < G && bj + 2 < G)) continue;
+        const fx = px - bi, fy = py - bj;
+        const wx0 = 0.5 * (1.5 - fx) ** 2, wx1 = 0.75 - (fx - 1) ** 2, wx2 = 0.5 * (fx - 0.5) ** 2;
+        const wy0 = 0.5 * (1.5 - fy) ** 2, wy1 = 0.75 - (fy - 1) ** 2, wy2 = 0.5 * (fy - 0.5) ** 2;
+        let u = 0, v = 0, b00 = 0, b01 = 0, b10 = 0, b11 = 0;
+        for (let i = 0; i < 3; i++) {
+          const wx = i === 0 ? wx0 : i === 1 ? wx1 : wx2, dx = (i - fx) * h;
+          let node = (bi + i) * G + bj;
+          for (let j = 0; j < 3; j++, node++) {
+            const w = wx * (j === 0 ? wy0 : j === 1 ? wy1 : wy2), dy = (j - fy) * h;
+            const wu = w * gx[node], wv = w * gy[node];
+            u += wu; v += wv;
+            b00 += wu * dx; b01 += wu * dy; b10 += wv * dx; b11 += wv * dy;
+          }
+        }
+        vx[k] = u; vy[k] = v;
+        c00[k] = D * b00; c01[k] = D * b01; c10[k] = D * b10; c11[k] = D * b11;
+        x[k] += dt * u; y[k] += dt * v;
+        exx[k] += dt * c00[k]; eyy[k] += dt * c11[k]; gxy[k] += dt * (c01[k] + c10[k]);
+
+        const tr = exx[k] + eyy[k];
+        let s11 = lam * tr + 2 * mu * exx[k], s22 = lam * tr + 2 * mu * eyy[k], s12 = mu * gxy[k];
+        if (!notch[k] && !locked[k]) {
+          // Rankine criterion on the largest principal effective stress.
+          const s1 = (s11 + s22) / 2 + Math.hypot((s11 - s22) / 2, s12);
+          const eq = s1 / p.E;
+          if (eq > kappa[k] && eq > eps0) {
+            kappa[k] = eq;
+            const d = 1 - eps0 / eq * Math.exp(-(eq - eps0) / soft);
+            if (d > 0.95 && damage[k] <= 0.95) state.newCracked++;
+            damage[k] = Math.max(damage[k], Math.min(1, d));
+          }
+        }
+        // Damage removes tensile and shear stiffness; compression in volume survives.
+        const d = damage[k];
+        if (d > 0) {
+          const pressure = tr < 0 ? bulk * tr : 0;
+          s11 = (1 - d) * (s11 - pressure) + pressure;
+          s22 = (1 - d) * (s22 - pressure) + pressure;
+          s12 *= 1 - d;
+        }
+        sxx[k] = s11; syy[k] = s22; sxy[k] = s12;
+      }
+
+      state.time += dt;
+      state.steps++;
+      state.opening += V * dt;
+      // Mean of both grip reactions, per unit plate width.
+      state.stress = (reactionTop - reactionBottom) / 2 / W;
+      if (state.stress > state.peak) state.peak = state.stress;
+    }
+
+    // The test is over when the plate has lost its load or has been opened far enough.
+    function finished() {
+      return (state.peak > 0 && state.newCracked > 0 && state.stress < 0.08 * state.peak) || state.opening > 150e-6;
+    }
+
+    return {
+      p, n, h, dt, spacing, mass, segments, state, step, finished,
+      x, y, X0, Y0, vx, vy, exx, eyy, sxx, syy, sxy, damage, notch, locked
+    };
+  }
+
+  return { create, defaults, segmentDistance };
+})();
+</script>
+
+<script id="ui">
+'use strict';
+(() => {
+  const $ = id => document.getElementById(id);
+  const plate = $('plate'), chart = $('chart');
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  let sim, running = false, curve = [], hover = null, error = '', perFrame = 4;
+
+  const units = {
+    length: v => v + ' % width', angle: v => v + '°', ft: v => v + ' MPa', gf: v => v + ' J/m²',
+    speed: v => (+v).toFixed(2) + ' m/s', mag: v => '× ' + v
+  };
+  const showUnits = () => {
+    for (const id in units) $(id).parentElement.querySelector('output').textContent = units[id]($(id).value);
+  };
+  const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+  // Sequential ramp for damage, diverging ramp (blue, grey, red) for stress.
+  const ramps = {
+    damage: { light: ['#b9c6d3', '#f2b48c', '#eb6834', '#8f2f0c'], dark: ['#4b5a6b', '#a4653f', '#eb6834', '#ffd0b3'] },
+    syy:    { light: ['#1c5cab', '#86b6ef', '#d8d7d0', '#ee9a99', '#b02a2a'], dark: ['#86b6ef', '#2a6cbd', '#4a4a46', '#c24a4a', '#f5a9a8'] }
+  };
+  const hex = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16));
+  function palette(field) {
+    const stops = ramps[field][dark.matches ? 'dark' : 'light'].map(hex);
+    return Array.from({ length: 64 }, (_, i) => {
+      const t = i / 63 * (stops.length - 1), a = Math.min(Math.floor(t), stops.length - 2), f = t - a;
+      return `rgb(${stops[a].map((c, j) => Math.round(c + f * (stops[a + 1][j] - c))).join(',')})`;
+    });
+  }
+
+  function fit(canvas) {
+    const r = canvas.getBoundingClientRect(), s = Math.min(devicePixelRatio || 1, 2);
+    const w = Math.round(r.width * s), ht = Math.round(r.height * s);
+    if (canvas.width !== w || canvas.height !== ht) { canvas.width = w; canvas.height = ht; }
+    const g = canvas.getContext('2d');
+    g.setTransform(s, 0, 0, s, 0, 0);
+    return [g, r.width, r.height];
+  }
+
+  function drawPlate() {
+    const [g, w] = fit(plate);
+    g.fillStyle = css('--surface');
+    g.fillRect(0, 0, w, w);
+    const field = $('field').value, colours = palette(field), mag = +$('mag').value;
+    const lim = sim.p.ft;
+    $('ramp').style.background = `linear-gradient(90deg, ${colours[0]}, ${colours[21]}, ${colours[31]}, ${colours[42]}, ${colours[63]})`;
+    $('lo').textContent = field === 'damage' ? 'intact' : `−${lim / 1e6} MPa`;
+    $('hi').textContent = field === 'damage' ? 'cracked' : `+${lim / 1e6} MPa`;
+
+    const margin = 0.07 * w, scale = (w - 2 * margin) / sim.p.width;
+    const size = sim.spacing * scale + 0.8;
+    // Each particle is drawn as a rectangle stretched with its own opening strain,
+    // so that a magnified crack band stays continuous instead of splitting into rows.
+    const paint = k => {
+      const X = sim.X0[k] + mag * (sim.x[k] - sim.X0[k]);
+      const Y = sim.Y0[k] + mag * (sim.y[k] - sim.Y0[k]);
+      const wx = size * (1 + Math.min(8, mag * Math.max(0, sim.exx[k])));
+      const wy = size * (1 + Math.min(8, mag * Math.max(0, sim.eyy[k])));
+      g.fillRect(margin + X * scale - wx / 2, w - margin - Y * scale - wy / 2, wx, wy);
+    };
+    const bins = colours.map(() => []), slot = [];
+    for (let k = 0; k < sim.n; k++) {
+      if (sim.notch[k]) { slot.push(k); continue; }
+      const t = field === 'damage' ? sim.damage[k] : 0.5 + 0.5 * sim.syy[k] / lim;
+      bins[Math.max(0, Math.min(63, Math.round(t * 63) || 0))].push(k);
+    }
+    for (let b = 0; b < 64; b++) {
+      g.fillStyle = colours[b];
+      bins[b].forEach(paint);
+    }
+    // The notch is drawn last in the background colour, so it reads as an opening slot.
+    g.fillStyle = css('--surface');
+    slot.forEach(paint);
+    // Grip arrows.
+    g.strokeStyle = g.fillStyle = css('--ink2');
+    g.lineWidth = 1.5;
+    for (let i = 1; i <= 4; i++) {
+      const ax = margin + (w - 2 * margin) * i / 5;
+      for (const [y0, dir] of [[margin * 0.75, -1], [w - margin * 0.75, 1]]) {
+        const tip = y0 + dir * margin * 0.55;
+        g.beginPath(); g.moveTo(ax, y0); g.lineTo(ax, tip); g.stroke();
+        g.beginPath(); g.moveTo(ax, tip + dir * 3); g.lineTo(ax - 4, tip - dir * 3); g.lineTo(ax + 4, tip - dir * 3); g.fill();
+      }
+    }
+  }
+
+  function niceMax(v) {
+    const e = 10 ** Math.floor(Math.log10(v)), m = v / e;
+    return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * e;
+  }
+
+  function drawChart() {
+    const [g, w, ht] = fit(chart);
+    g.clearRect(0, 0, w, ht);
+    const L = 34, R = 8, T = 8, B = 20;
+    const xmax = niceMax(Math.max(20, ...curve.map(c => c[0])) );
+    const ymax = niceMax(Math.max(1, ...curve.map(c => c[1])));
+    const X = v => L + v / xmax * (w - L - R), Y = v => ht - B - Math.max(0, v) / ymax * (ht - T - B);
+    g.font = '11px system-ui, sans-serif';
+    g.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const yv = ymax * i / 4, xv = xmax * i / 4;
+      g.strokeStyle = css('--grid');
+      g.beginPath(); g.moveTo(L, Y(yv)); g.lineTo(w - R, Y(yv)); g.stroke();
+      g.fillStyle = css('--ink2');
+      g.textAlign = 'right'; g.fillText(+yv.toFixed(2), L - 5, Y(yv) + 4);
+      g.textAlign = i === 4 ? 'right' : 'center'; g.fillText(+xv.toFixed(1), X(xv), ht - 5);
+    }
+    g.strokeStyle = css('--accent');
+    g.lineWidth = 2; g.lineJoin = 'round';
+    g.beginPath();
+    curve.forEach((c, i) => i ? g.lineTo(X(c[0]), Y(c[1])) : g.moveTo(X(c[0]), Y(c[1])));
+    g.stroke();
+
+    if (hover !== null && curve.length) {
+      const target = (hover - L) / (w - L - R) * xmax;
+      let best = curve[0];
+      for (const c of curve) if (Math.abs(c[0] - target) < Math.abs(best[0] - target)) best = c;
+      g.strokeStyle = css('--ink2'); g.lineWidth = 1;
+      g.beginPath(); g.moveTo(X(best[0]), T); g.lineTo(X(best[0]), ht - B); g.stroke();
+      g.fillStyle = css('--accent');
+      g.beginPath(); g.arc(X(best[0]), Y(best[1]), 4, 0, 7); g.fill();
+      g.fillStyle = css('--ink'); g.textAlign = 'right';
+      g.fillText(`${best[0].toFixed(1)} µm, ${best[1].toFixed(2)} MPa`, w - R, T + 10);
+    }
+  }
+
+  function draw() {
+    const s = sim.state;
+    $('sStress').textContent = (s.stress / 1e6).toFixed(2) + ' MPa';
+    $('sPeak').textContent = (s.peak / 1e6).toFixed(2) + ' MPa';
+    $('sDisp').textContent = (s.opening * 1e6).toFixed(1) + ' µm';
+    $('run').textContent = running ? 'Pause' : sim.finished() ? 'Replay' : 'Run';
+    $('status').textContent = error || (sim.finished() ? 'Finished.' : running ? 'Running…' : s.steps ? 'Paused.' : 'Press Run to start loading.');
+    drawPlate();
+    drawChart();
+  }
+
+  function reset() {
+    running = false;
+    error = '';
+    showUnits();
+    try {
+      sim = MPM.create({
+        cells: +$('cells').value, layout: $('layout').value, length: $('length').value / 100,
+        angle: +$('angle').value, ft: $('ft').value * 1e6, Gf: +$('gf').value, speed: +$('speed').value
+      });
+      curve = [[0, 0]];
+    } catch (e) {
+      error = e.message;
+    }
+    draw();
+  }
+
+  function frame() {
+    if (!running) return;
+    const start = performance.now();
+    for (let i = 0; i < perFrame && !sim.finished(); i++) {
+      sim.step();
+      if (sim.state.steps % 20 === 0) curve.push([sim.state.opening * 1e6, sim.state.stress / 1e6]);
+    }
+    // Aim for about 25 ms of solver work per frame on any device.
+    const spent = performance.now() - start;
+    perFrame = Math.max(1, Math.min(60, Math.round(perFrame * 25 / Math.max(spent, 1))));
+    if (sim.finished()) running = false;
+    draw();
+    if (running) requestAnimationFrame(frame);
+  }
+
+  function save(name, url) {
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.append(a); a.click(); a.remove();
+  }
+
+  $('run').onclick = () => {
+    if (error) return;
+    if (sim.finished()) reset();
+    running = !running;
+    draw();
+    if (running) requestAnimationFrame(frame);
+  };
+  $('reset').onclick = reset;
+  $('png').onclick = () => save('crack.png', plate.toDataURL('image/png'));
+  $('csv').onclick = () => {
+    const text = 'opening_um,nominal_stress_MPa\n' + curve.map(c => `${c[0].toFixed(3)},${c[1].toFixed(4)}`).join('\n') + '\n';
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+    save('load_curve.csv', url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  for (const id of ['layout', 'length', 'angle', 'ft', 'gf', 'speed', 'cells']) $(id).oninput = reset;
+  for (const id of ['field', 'mag']) $(id).oninput = () => { showUnits(); draw(); };
+  chart.onpointermove = chart.onpointerdown = e => { hover = e.offsetX; drawChart(); };
+  chart.onpointerleave = () => { hover = null; drawChart(); };
+  new ResizeObserver(() => draw()).observe(plate);
+  dark.addEventListener('change', draw);
+  reset();
+})();
+</script>
+</body>
+</html>
